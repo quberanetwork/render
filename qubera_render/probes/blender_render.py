@@ -1,0 +1,161 @@
+"""Inside Blender: render frames of a Cycles scene and write a manifest after every frame.
+
+Options (JSON): file, scene, frames (list), resolution ([w, h] or null), percentage, samples,
+device ("cpu", "gpu" or "auto"), threads (0 = all), format ("PNG" or "OPEN_EXR"), out_dir.
+"""
+
+import hashlib
+import os
+import sys
+import time
+
+import bpy
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _blender  # noqa: E402
+
+GPU_TYPES = ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL")
+
+
+def pick_device(scene, wanted):
+    if wanted == "cpu":
+        scene.cycles.device = "CPU"
+        return {"type": "CPU", "names": []}
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for kind in GPU_TYPES:
+        try:
+            prefs.compute_device_type = kind
+        except TypeError:
+            continue
+        refresh = getattr(prefs, "refresh_devices", None)
+        if refresh is not None:
+            refresh()
+        else:
+            prefs.get_devices()
+        devices = [d for d in prefs.devices if d.type == kind]
+        if devices:
+            for d in prefs.devices:
+                d.use = d.type == kind
+            scene.cycles.device = "GPU"
+            return {"type": kind, "names": [d.name for d in devices]}
+    if wanted == "gpu":
+        raise RuntimeError("no GPU that Cycles can use was found")
+    scene.cycles.device = "CPU"
+    return {"type": "CPU", "names": []}
+
+
+def set_format(scene, fmt):
+    image = scene.render.image_settings
+    if hasattr(image, "media_type"):
+        image.media_type = "IMAGE"
+    image.file_format = fmt
+    if fmt == "PNG":
+        image.color_mode = "RGBA"
+        image.color_depth = "8"
+    else:
+        image.color_mode = "RGBA"
+        image.color_depth = "16"
+        image.exr_codec = "ZIP"
+    scene.render.use_file_extension = True
+    return "png" if fmt == "PNG" else "exr"
+
+
+def leave_out_metadata(render):
+    """Blender writes the date, the render time and the path of the scene into every picture.
+    Without them a PNG shows nothing about the computer, and the same scene gives the same file
+    again. A scene that burns them into the picture keeps them."""
+    if not render.use_stamp:
+        for name in dir(render):
+            if name.startswith("use_stamp_") and name != "use_stamp_labels":
+                setattr(render, name, False)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    out, o = _blender.args()
+    if o.get("file") and not _blender.opened_file(o["file"]):
+        _blender.write(out, {"error": "Blender could not open the file"})
+        return
+    scene = bpy.data.scenes[o["scene"]] if o.get("scene") else bpy.context.scene
+    raw = _blender.raw_engines()
+    engine, _ = _blender.scene_engine(scene, raw)
+    if engine != "CYCLES":
+        _blender.write(out, {"error": "the scene uses %s; this tool renders Cycles only" % engine})
+        return
+    if scene.camera is None:
+        _blender.write(out, {"error": "the scene has no camera"})
+        return
+
+    render = scene.render
+    if o.get("resolution"):
+        render.resolution_x, render.resolution_y = o["resolution"]
+        render.resolution_percentage = 100
+    if o.get("percentage"):
+        render.resolution_percentage = int(o["percentage"])
+    if o.get("samples"):
+        scene.cycles.samples = int(o["samples"])
+    threads = int(o.get("threads") or 0)
+    render.threads_mode = "FIXED" if threads else "AUTO"
+    if threads:
+        render.threads = threads
+    render.use_persistent_data = True
+    ext = set_format(scene, o.get("format", "PNG"))
+    leave_out_metadata(render)
+    try:
+        device = pick_device(scene, o.get("device", "auto"))
+    except RuntimeError as error:
+        _blender.write(out, {"error": str(error)})
+        return
+
+    out_dir = os.path.abspath(o["out_dir"])
+    os.makedirs(out_dir, exist_ok=True)
+    manifest = {
+        "blender": bpy.app.version_string,
+        "scene": scene.name,
+        "engine": engine,
+        "device": device,
+        "resolution": [
+            render.resolution_x * render.resolution_percentage // 100,
+            render.resolution_y * render.resolution_percentage // 100,
+        ],
+        "samples": scene.cycles.samples,
+        "threads": threads or None,
+        "frames_requested": len(o["frames"]),
+        "frames": [],
+    }
+    started = time.perf_counter()
+    for frame in o["frames"]:
+        scene.frame_set(frame)
+        stem = "frame_%04d" % frame
+        render.filepath = os.path.join(out_dir, stem)
+        t0 = time.perf_counter()
+        done = bpy.ops.render.render(write_still=True, scene=scene.name)
+        seconds = time.perf_counter() - t0
+        name = "%s.%s" % (stem, ext)
+        path = os.path.join(out_dir, name)
+        if "FINISHED" not in done or not os.path.isfile(path):
+            manifest["error"] = "frame %d was not rendered" % frame
+            _blender.write(out, manifest)
+            return
+        manifest["frames"].append(
+            {
+                "frame": frame,
+                "file": name,
+                "bytes": os.path.getsize(path),
+                "sha256": sha256(path),
+                "seconds": round(seconds, 3),
+            }
+        )
+        manifest["total_seconds"] = round(time.perf_counter() - started, 3)
+        _blender.write(out, manifest)
+        print("QR-FRAME %d %.3f" % (frame, seconds), flush=True)
+
+
+main()

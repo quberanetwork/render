@@ -1,0 +1,12 @@
+.git
+.github
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+build
+dist
+demo
+frames
+*.blend
+*.blend1
+*.c4d

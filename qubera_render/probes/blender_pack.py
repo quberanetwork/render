@@ -1,0 +1,65 @@
+"""Inside Blender: pack the files a scene uses into a copy of the .blend file.
+
+Options (JSON): file, out_dir. The original file is never changed: the copy goes to out_dir.
+Image sequences, movies and caches cannot be packed into a .blend file; they are listed.
+"""
+
+import hashlib
+import os
+import sys
+
+import bpy
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _blender  # noqa: E402
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    out, o = _blender.args()
+    if o.get("file") and not _blender.opened_file(o["file"]):
+        _blender.write(out, {"error": "Blender could not open the file"})
+        return
+    if _blender.too_new():  # the copy would be saved without the lost data
+        _blender.write(out, {"error": _blender.too_new()})
+        return
+    before, packed_before = _blender.external_files()
+    steps = [bpy.ops.file.pack_all] + ([bpy.ops.file.pack_libraries] if bpy.data.libraries else [])
+    for pack in steps:
+        try:
+            pack()
+        except RuntimeError as error:
+            # Blender raises when a file is missing; it still packs every file it can read.
+            print("pack:", error)
+    after, packed_after = _blender.external_files()
+
+    still_outside = {(f["kind"], f["path"]) for f in after}
+    newly_packed = [f for f in before if (f["kind"], f["path"]) not in still_outside]
+
+    out_dir = os.path.abspath(o["out_dir"])
+    os.makedirs(out_dir, exist_ok=True)
+    target = os.path.join(out_dir, os.path.basename(bpy.data.filepath))
+    bpy.ops.wm.save_as_mainfile(filepath=target, copy=True, compress=True)
+
+    _blender.write(
+        out,
+        {
+            "app": "blender",
+            "scene_file": target,
+            "bytes": os.path.getsize(target),
+            "sha256": sha256(target),
+            "packed_now": newly_packed,
+            "packed_already": packed_before,
+            "not_packed": after,
+        },
+    )
+
+
+main()
