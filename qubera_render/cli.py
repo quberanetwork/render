@@ -178,7 +178,7 @@ def review(info):
                      "of another engine is missing")
     if scene["output"].get("video"):
         notes.append("the scene is set to save a video, and the film command saves frames and "
-                     "an MP4")
+                     "an MP4 instead")
     if scene.get("percentage", 100) != 100:
         notes.append("the scene renders at %d%% of its resolution" % scene["percentage"])
     drivers = info.get("scripted_drivers")
@@ -871,8 +871,8 @@ def build_parser():
 
     def common(p):
         p.add_argument("--camera", metavar="NAME", help="another camera, by its name. In a file "
-                       "from another program, new adds one that shows the whole model "
-                       "(default: the active one)")
+                       "from another program, --camera new adds one that shows the whole "
+                       "model (default: the active one)")
         p.add_argument("--animation", metavar="NAME", help="another animation in an FBX or glTF "
                        "file, by its name (default: the first one)")
         blender(p)
@@ -889,7 +889,7 @@ def build_parser():
                        help="auto takes your GPU when Cycles can use it (default: auto)")
         p.add_argument("--threads", type=number(0), default=0, help="CPU threads, 0 for all")
         p.add_argument("--allow-missing", action="store_true",
-                       help="render with the files that it finds")
+                       help="render even when files are missing")
 
     p = sub.add_parser("example", help="make a scene to try: a gold teapot that turns around")
     p.add_argument("out", metavar="SCENE",
@@ -923,8 +923,8 @@ def build_parser():
                    help="folder for the frames and the film")
     render_settings(p)
     p.add_argument("--format", choices=("png", "exr"), default="png",
-                   help="exr is for compositing, with 16 bits for each color "
-                        "(default: png)")
+                   help="exr saves 16-bit frames for compositing, in place of the PNGs "
+                        "and the film (default: png)")
     p.add_argument("--replace", action="store_true",
                    help="delete the earlier render in that folder first")
     common(p)

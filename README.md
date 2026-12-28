@@ -110,7 +110,7 @@ Film      about 21s to render 24 frames
 | `--camera Side` | Another camera, by its name. In a file from another program, `new` adds one that shows the whole model |
 | `--animation Walk` | Another animation in an FBX or glTF file, by its name |
 | `--format exr` | `film` saves 16-bit EXR frames for compositing, in place of the PNGs and `film.mp4` |
-| `--replace` | `film` deletes the earlier render in the folder first |
+| `--replace` | `film` deletes the earlier render in the folder first. Leave it out to continue a render that stopped |
 
 <h2></h2>
 
@@ -140,10 +140,10 @@ With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends w
 
 ### On Qubera
 
-[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It uses Blender 5.2, and takes one `.blend` file of up to 2 GB with everything inside. `pack` with Blender 5.2 makes that file from a Blender scene saved with 5.2 or older, and from every other format on this page. If you also have a newer Blender, add `--blender` and the path of 5.2. `check --qubera` says whether the file is ready to send.
+[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It uses Blender 5.2, and takes one `.blend` file of up to 2 GB with everything inside. `pack` makes that file from a Blender scene saved with 5.2 or older, and from every other format on this page. Run it with Blender 5.2: if you also have a newer one, add `--blender` and the path of 5.2. `check --qubera` says whether the file is ready to send.
 
 <h2></h2>
 
 ### License
 
-© 2026 Qubera. [GPL-3.0 or later](LICENSE), the same license as Blender. If you publish software that contains this code, publish its source under the same license. The films you make with it are yours.
+© 2026 Qubera. This tool has the same license as Blender: the [GNU GPL, version 3 or later](LICENSE). If you share software that contains this code, share its source too, under the same license. Your films stay yours.
