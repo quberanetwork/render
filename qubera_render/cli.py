@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import difflib
 import glob
 import hashlib
 import json
@@ -27,6 +28,7 @@ MAX_FRAMES = 100000
 MAX_LINES = 10  # of a list of files that are missing
 # What Blender cannot pack into a .blend file, or does not read back from there.
 STAYS_OUTSIDE = ("image sequence", "movie", "movie clip", "volume", "cache", "other file")
+FRAME_FILE = re.compile(r"frame_-?\d+\.(png|exr)$")
 PROGRAM = "qubera-render"
 
 
@@ -39,9 +41,12 @@ def parse_frames(spec):
     for part in spec.replace(" ", "").split(","):
         if not part:
             continue
-        if "-" in part[1:]:
-            cut = part.index("-", 1)
-            start, end = int(part[:cut]), int(part[cut + 1:])
+        numbers = re.fullmatch(r"(-?\d+)(?:-(-?\d+))?", part)
+        if not numbers:
+            raise ValueError("%s: write the frames as 1-48 or 1,5,10-20" % part)
+        start, end = numbers.groups()
+        if end is not None:
+            start, end = int(start), int(end)
             if end < start:
                 raise ValueError("frame range %s runs backwards" % part)
             if end - start + 1 > MAX_FRAMES:
@@ -52,7 +57,7 @@ def parse_frames(spec):
         if len(frames) > MAX_FRAMES:
             raise ValueError("more than %d frames" % MAX_FRAMES)
     if not frames:
-        raise ValueError("no frames in %r" % spec)
+        raise ValueError("write the frames as 1-48 or 1,5,10-20")
     return sorted(frames)
 
 
@@ -118,7 +123,14 @@ def find_problems(info):
     missing = sum(not f["exists"] for f in info["files"])
     if missing:
         problems["files"] = "%s missing" % are(missing, "file")
+        if info.get("source"):
+            problems["files"] += ", so put %s" % next_to(info, missing)
     return problems
+
+
+def next_to(info, count):
+    """Where a file goes that a scene from another program misses: it is found there by its name."""
+    return "%s next to %s" % ("it" if count == 1 else "them", os.path.basename(info["file"]))
 
 
 def find_qubera_problems(info, problems):
@@ -143,8 +155,9 @@ def find_qubera_problems(info, problems):
         found.append("the .blend is %g GB, and Qubera takes up to %d GB" % (
             math.ceil(size * 10) / 10, QUBERA_GB))
     if tuple(int(part) for part in info["saved_with"].split(".")) > QUBERA_BLENDER:
-        found.append("%s it with Blender %d.%d, the one that Qubera uses" % (
-            ("pack" if info.get("source") else "save",) + QUBERA_BLENDER))
+        how = "%s it with Blender %d.%d, the one that Qubera uses"
+        found.append((how + ": add --blender and its path") % (("pack",) + QUBERA_BLENDER)
+                     if info.get("source") else how % (("save",) + QUBERA_BLENDER))
     return found
 
 
@@ -192,13 +205,22 @@ def to_blend(path, args, folder):
     ready as it is, and has no report."""
     if apps.kind_of(path) == "Blender":
         return path, None
-    blend = os.path.join(folder, os.path.splitext(os.path.basename(path))[0] + ".blend")
-    with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp:
+    name = os.path.splitext(os.path.basename(path))[0] + ".blend"
+    size = getattr(args, "resolution", None)
+    with tempfile.TemporaryDirectory(prefix=".convert-", dir=folder) as tmp:
+        made, blend = os.path.join(tmp, name), os.path.join(folder, name)
         report = apps.run_blender(apps.find_blender(args.blender), None, "blender_convert.py",
-                                  {"file": os.path.abspath(path), "blend": blend,
-                                   "camera": args.camera, "outside": True},
+                                  {"file": os.path.abspath(path), "blend": made,
+                                   "camera": args.camera, "animation": args.animation,
+                                   "resolution": parse_resolution(size) if size else None,
+                                   "outside": True},
                                   os.path.join(tmp, "report.json"), timeout=args.timeout)
+        os.replace(made, blend)
     del report["scene_file"]
+    for number, note in enumerate(report["notes"]):
+        choice = re.match(r"the file has \d+ (animation|camera)s ", note)
+        if choice:
+            report["notes"][number] += ". Choose another with --" + choice[1]
     report["files"] = [dict(f, owner=os.path.basename(f["path"]), linked=False)
                        for f in report["files"]]
     return blend, report
@@ -221,7 +243,8 @@ def probe_check(path, args, workdir):
     """What the scene holds, with a verdict, and the .blend to render."""
     blend, source = to_blend(path, args, workdir)
     frames = getattr(args, "frames", None)
-    options = {"camera": args.camera, "frames": parse_frames(frames) if frames else None}
+    options = {"camera": None if source else args.camera,  # a new .blend has the right one
+               "frames": parse_frames(frames) if frames else None}
     info = apps.run_blender(apps.find_blender(args.blender), blend, "blender_check.py", options,
                             os.path.join(workdir, "check.json"), timeout=args.timeout)
     if source:
@@ -230,13 +253,11 @@ def probe_check(path, args, workdir):
     return review(info), blend
 
 
-def shown_path(path, folder=None):
-    """A path inside FOLDER (the scene's, or else the current one) is shown relative to it."""
-    folder = os.path.realpath(folder or os.getcwd())
-    real = os.path.realpath(path)
+def shown_path(path):
+    """A path inside the current folder is shown relative to it."""
     try:
-        relative = os.path.relpath(real, folder)
-    except ValueError:
+        relative = os.path.relpath(os.path.realpath(path), os.path.realpath(os.getcwd()))
+    except ValueError:  # another disk on Windows
         return path
     return path if relative.startswith("..") else relative
 
@@ -304,8 +325,7 @@ def print_check(info, qubera=False):
     missing = [f for f in info["files"] if not f["exists"]]
     rows.append(("Files", "everything is inside" if not info["files"] else "%d used%s" % (
         len(info["files"]), ", %d missing" % len(missing) if missing else "")))
-    folder = os.path.dirname(os.path.abspath(info["file"]))
-    rows += [("", "missing: " + shown_path(f["path"], folder)) for f in missing[:MAX_LINES]]
+    rows += [("", "missing: " + shown_path(f["path"])) for f in missing[:MAX_LINES]]
     if len(missing) > MAX_LINES:
         rows.append(("", "and %d more" % (len(missing) - MAX_LINES)))
     if source:
@@ -374,11 +394,16 @@ def output_folder(path):
 
 def cmd_pack(args):
     path = args.scene
-    folder = os.path.dirname(os.path.abspath(path))
-    if os.path.realpath(args.out) == os.path.realpath(folder):
+    if os.path.realpath(args.out) == os.path.dirname(os.path.realpath(path)):
         raise apps.AppError("--out must be another folder than the scene's own folder")
     out_dir = output_folder(args.out)
-    if apps.kind_of(path) == "Blender":
+    from_blender = apps.kind_of(path) == "Blender"
+    target = os.path.join(out_dir, os.path.basename(path) if from_blender else
+                          os.path.splitext(os.path.basename(path))[0] + ".blend")
+    if os.path.exists(target) and not args.replace:
+        raise apps.AppError("%s is already there. Choose another folder, or add --replace"
+                            % shown_path(target))
+    if from_blender:
         with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp, opening(path, args):
             info = apps.run_blender(apps.find_blender(args.blender), path, "blender_pack.py",
                                     {"out_dir": out_dir, "camera": args.camera},
@@ -402,9 +427,9 @@ def cmd_pack(args):
             for line in lines:
                 print("  %s: %s" % (label, line))
     for f in outside:
-        state = "found" if f["exists"] else "missing"
-        kind = f["kind"] + " of a linked .blend" * f["linked"]
-        print("  not packed (%s, %s): %s" % (kind, state, shown_path(f["path"], folder)))
+        print("  %s (%s%s): %s" % (
+            "stays outside" if f["exists"] else "missing", f["kind"],
+            " of a linked .blend" * f["linked"], shown_path(f["path"])))
     return 1 if outside else 0
 
 
@@ -485,6 +510,7 @@ class Progress:
         """Leave the last line of a render that did not finish in place."""
         if self.live and self.done < self.total:
             print()
+        self.live = False
 
 
 def describe_device(device):
@@ -501,12 +527,27 @@ def describe_render(path, options, scene):
         plural(options.get("samples") or scene["cycles"]["samples"], "sample"))
 
 
-def describe_scene(path, options, info):
-    row("Scene", describe_render(path, options, active_scene(info)))
-    if info.get("source"):
-        for label, text in labeled("Added", info["source"]["added"]) + labeled(
-                "Left out", info["source"]["lost"]):
+def describe_scene(args, options, info):
+    """What there is to see in this film, before it starts."""
+    scene, source = active_scene(info), info.get("source")
+    row("Scene", describe_render(args.scene, options, scene))
+    notes, wide, high = [], *scene["resolution"]
+    if source:
+        if scene["camera"] != "Added camera":
+            row("Camera", scene["camera"] + (
+                "" if args.camera else " (--camera new shows the whole model)"))
+        for label, text in labeled("Added", source["added"]) + labeled("Left out", source["lost"]):
             row(label, text)
+        notes += source["notes"]
+    if options["frames"][0] < scene["frame_start"] or options["frames"][-1] > scene["frame_end"]:
+        notes.append("the scene itself runs from frame %d to %d" % (
+            scene["frame_start"], scene["frame_end"]))
+    size = options.get("resolution") or (wide, high)
+    if abs(size[0] * high / (size[1] * wide) - 1) > 0.01:
+        notes.append("the scene is made for %d x %d, so look at the edges of the picture" % (
+            wide, high))
+    for label, text in labeled("Note", notes):
+        row(label, text)
 
 
 def render_options(args, info):
@@ -514,8 +555,10 @@ def render_options(args, info):
     frames = parse_frames(args.frames) if args.frames else list(
         range(scene["frame_start"], scene["frame_end"] + 1, max(1, scene["frame_step"])))
     options = {
+        "scene_file": os.path.basename(args.scene),
         "scene": scene["name"],
-        "camera": args.camera,
+        "camera": None if info.get("source") else args.camera,
+        "asked": [args.camera, args.animation],
         "frames": frames,
         "device": args.device,
         "threads": args.threads,
@@ -538,11 +581,12 @@ def ready_for_render(path, args, tmp):
     if args.allow_missing:
         problems.pop("files", None)
     elif "files" in problems:
-        folder = os.path.dirname(os.path.abspath(path))
-        names = [shown_path(f["path"], folder) for f in info["files"] if not f["exists"]]
+        names = [shown_path(f["path"]) for f in info["files"] if not f["exists"]]
         more = " and %d more" % (len(names) - 3) if len(names) > 3 else ""
-        problems["files"] += " (%s%s). Put %s back, or add --allow-missing" % (
-            ", ".join(names[:3]), more, "it" if len(names) == 1 else "them")
+        back = next_to(info, len(names)) if info.get("source") else (
+            "it back" if len(names) == 1 else "them back")
+        problems["files"] = "%s missing (%s%s). Put %s, or add --allow-missing" % (
+            are(len(names), "file"), ", ".join(names[:3]), more, back)
     if problems:
         raise apps.AppError("fix this first: " + "; ".join(problems.values()))
     return info, blend
@@ -561,7 +605,7 @@ def fingerprint(info, options):
     parts = [sha256(info["file"]), info["app_version"]]
     if info.get("source"):
         parts.append(info["source"].get("converter"))
-    parts += [options.get(key) for key in ("scene", "camera", "resolution", "samples", "format")]
+    parts += [options.get(key) for key in ("scene", "asked", "resolution", "samples", "format")]
     patterns = set()
     for file in info["files"]:
         path, end = os.path.splitext(glob.escape(file["path"]))
@@ -575,37 +619,57 @@ def fingerprint(info, options):
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def refuse_other_files(folder):
-    """Stop when a render replaces files in this folder that did not come from this tool."""
+def read_manifest(folder):
+    """What an earlier run of this tool wrote about the frames in FOLDER, or None."""
     try:
         with open(os.path.join(folder, "manifest.json"), encoding="utf-8") as f:
-            if "fingerprint" in json.load(f):
-                return
+            earlier = json.load(f)
+        return earlier if "fingerprint" in earlier else None
     except (OSError, ValueError, TypeError):  # no manifest, or not one of ours
-        pass
+        return None
+
+
+def frames_there(folder, earlier):
+    """The frames that EARLIER tells about, as long as their files are in FOLDER."""
+    try:
+        return [frame for frame in earlier["frames"] + earlier.get("other_frames", [])
+                if FRAME_FILE.match(frame["file"])
+                and os.path.isfile(os.path.join(folder, frame["file"]))]
+    except (KeyError, TypeError):
+        return []
+
+
+def finished_frames(folder, earlier):
+    """The frames that an earlier run of the same render made, if they are still the same."""
+    return [frame for frame in frames_there(folder, earlier) if "frame" in frame
+            and sha256(os.path.join(folder, frame["file"])) == frame.get("sha256")]
+
+
+def refuse_other_files(folder):
+    """Stop when a render replaces files in this folder that did not come from this tool."""
     for name in sorted(os.listdir(folder)):
-        if name in ("manifest.json", "film.mp4") or re.match(r"frame_-?\d+\.(png|exr)$", name):
+        if name in ("manifest.json", "film.mp4") or FRAME_FILE.match(name):
             raise apps.AppError("%s is already there, and not from this tool, so choose another "
                                 "folder" % shown_path(os.path.join(folder, name)))
 
 
-def finished_frames(manifest, mark, wanted):
-    """Frames that an earlier run of the same render already made, if they are still the same."""
-    folder = os.path.dirname(manifest)
-
-    def unchanged(frame):
-        path = os.path.join(folder, frame["file"])
-        return os.path.isfile(path) and sha256(path) == frame["sha256"]
-
-    try:
-        with open(manifest, encoding="utf-8") as f:
-            earlier = json.load(f)
-        if earlier["fingerprint"] != mark:
-            return []
-        return [frame for frame in earlier["frames"]
-                if frame["frame"] in wanted and unchanged(frame)]
-    except (OSError, ValueError, KeyError, TypeError):  # no manifest, or not one of ours
-        return []
+def make_room(folder, earlier, replace):
+    """Keep the frames of another render safe, or take them away for someone who says REPLACE."""
+    there = frames_there(folder, earlier)
+    if not there:
+        return
+    if not replace:
+        about = plural(len(there), "frame")
+        if earlier.get("scene_file"):
+            about += " of %s" % earlier["scene_file"]
+        if earlier.get("resolution") and earlier.get("samples"):
+            about += " at %d x %d with %s" % (
+                *earlier["resolution"], plural(earlier["samples"], "sample"))
+        raise apps.AppError("%s already has %s, and this render is different. Choose another "
+                            "folder, or add --replace" % (shown_path(folder), about))
+    for name in [frame["file"] for frame in there] + ["film.mp4", "manifest.json"]:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(folder, name))
 
 
 def cmd_film(args):
@@ -613,14 +677,20 @@ def cmd_film(args):
         info, blend = ready_for_render(args.scene, args, tmp)
         options = render_options(args, info)
         folder = options["out_dir"] = output_folder(args.out)
-        refuse_other_files(folder)
         manifest = os.path.join(folder, "manifest.json")
-        mark = fingerprint(info, options)
-        finished = finished_frames(manifest, mark, set(options["frames"]))
-        options.update(finished=finished, fingerprint=mark, tool="qubera-render " + __version__)
+        mark, earlier = fingerprint(info, options), read_manifest(folder)
+        if earlier is None:
+            refuse_other_files(folder)
+        elif earlier["fingerprint"] != mark:
+            make_room(folder, earlier, args.replace)
+            earlier = None
+        there, wanted = finished_frames(folder, earlier), set(options["frames"])
+        finished = [frame for frame in there if frame["frame"] in wanted]
+        options.update(finished=finished, fingerprint=mark, tool="qubera-render " + __version__,
+                       other_frames=[frame for frame in there if frame["frame"] not in wanted])
         progress = None
         if not args.json:
-            describe_scene(args.scene, options, info)
+            describe_scene(args, options, info)
             if finished:
                 row("Finished", plural(len(finished), "frame") + " from the last time")
             progress = Progress(len(options["frames"]), len(finished))
@@ -628,6 +698,12 @@ def cmd_film(args):
         try:
             made = apps.run_blender(blender, blend, "blender_render.py", options,
                                     manifest, on_line=progress, timeout=args.timeout)
+        except KeyboardInterrupt:
+            if progress:
+                progress.stop()
+                print("Stopped after %d of %d frames. Run the same command again for the rest"
+                      % (progress.done, progress.total), file=sys.stderr)
+            return 130
         finally:
             if progress:
                 progress.stop()
@@ -676,7 +752,7 @@ def cmd_estimate(args):
         info, blend = ready_for_render(args.scene, args, tmp)
         options = render_options(args, info)
         if not args.json:
-            describe_scene(args.scene, options, info)
+            describe_scene(args, options, info)
         frames = options["frames"]
         options["frames"] = spread(frames, args.test_frames)
         options["out_dir"] = os.path.join(tmp, "frames")
@@ -765,8 +841,11 @@ def build_parser():
                        help="stop the app when one run takes longer than this")
 
     def common(p):
-        p.add_argument("--camera", metavar="NAME", help="another camera in the scene "
+        p.add_argument("--camera", metavar="NAME", help="another camera in the scene, or new, "
+                       "which shows the whole model in a file from another program "
                        "(default: the active one)")
+        p.add_argument("--animation", metavar="NAME", help="another animation in a file from "
+                       "another program (default: the first one)")
         blender(p)
         p.add_argument("--json", action="store_true", help="print the result as JSON")
 
@@ -816,12 +895,16 @@ def build_parser():
     p.add_argument("--format", choices=("png", "exr"), default="png",
                    help="exr is for compositing, with 16 bits for each color "
                         "(default: png)")
+    p.add_argument("--replace", action="store_true",
+                   help="take away another render in that folder first")
     common(p)
     p.set_defaults(func=cmd_film)
 
     p = sub.add_parser("pack", help="put a scene and the files it uses in one .blend")
     p.add_argument("scene", metavar="SCENE")
     p.add_argument("--out", required=True, metavar="FOLDER", help="folder for the packed scene")
+    p.add_argument("--replace", action="store_true",
+                   help="write over the .blend that is already in that folder")
     common(p)
     p.set_defaults(func=cmd_pack)
 
@@ -831,17 +914,40 @@ def build_parser():
     return parser
 
 
+def suggestion(path):
+    """The scene in the same folder with almost this name."""
+    folder, name = os.path.split(path)
+    with contextlib.suppress(OSError):
+        scenes = [other for other in os.listdir(folder or os.curdir)
+                  if os.path.splitext(other)[1].lower() in apps.KINDS]
+        for close in difflib.get_close_matches(name, scenes, 1, 0.75):
+            return ". Did you mean %s?" % os.path.join(folder, close)
+    return ""
+
+
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):  # a console may not know every letter of a name
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    if os.name == "nt":
+        os.system("")  # turns on the colors of the older Windows console
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args, others = parser.parse_known_args(argv)
+    if others:
+        parser.error("unrecognized arguments: %s%s" % (" ".join(others), "" if others[0].startswith(
+            "-") else " (put quotes around a path with spaces)"))
     if not args.command:
         parser.print_help()
         return 2
     for name in ("scene", "scenes"):
         paths = getattr(args, name, None)
         for path in ([paths] if isinstance(paths, str) else paths or []):
+            if os.path.isdir(path):
+                return fail("%s is a folder, so choose the scene in it" % path)
             if not os.path.isfile(path):
-                return fail("%s: no such file" % path)
+                return fail("%s: no such file%s" % (path, suggestion(path)))
+            if getattr(args, "animation", None) and path.lower().endswith(".blend"):
+                return fail("%s: choose the animation in Blender, and save the scene" % path)
     try:
         return args.func(args)
     except (apps.AppError, ValueError) as error:

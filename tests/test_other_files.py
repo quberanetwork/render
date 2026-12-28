@@ -81,6 +81,32 @@ for name, wish in wishes.items():
     bpy.ops.wm.save_as_mainfile(filepath=path + ".blend")
 """
 
+# A box with two animations: it walks for ten frames, or it jumps for twenty.
+TAKES = """
+import sys, bpy
+bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.mesh.primitive_cube_add()
+box = bpy.context.object
+box.name = "Box"
+for name, axis, end in (("Walk", 0, 10), ("Jump", 2, 20)):
+    box.location = 0, 0, 0
+    box.animation_data_create().action = bpy.data.actions.new(name)
+    box.keyframe_insert("location", frame=1)
+    box.location[axis] = 2
+    box.keyframe_insert("location", frame=end)
+    track = box.animation_data.nla_tracks.new()
+    track.name = name
+    track.strips.new(name, 1, box.animation_data.action)
+    box.animation_data.action = None
+bpy.context.scene.frame_end = 20
+for path in sys.argv[-2:]:
+    if path.endswith(".fbx"):
+        bpy.ops.export_scene.fbx(filepath=path, bake_anim_use_nla_strips=False)
+    else:
+        bpy.ops.export_scene.gltf(filepath=path)
+"""
+
 # What a .blend shows on a few of its frames: how far the shapes reach in many directions, and the
 # edges of the part of the picture that they fill. Neither depends on the order of the points.
 FORM = """
@@ -164,6 +190,7 @@ class OtherFilesTest(unittest.TestCase):
             "huge.usdc": {"size": 5000}, "tiny.fbx": {"size": 0.002}, "tiny.usdz": {"size": 0.002},
             os.path.join("wood", "post.usda"): {"picture": True, "camera": True, "lamp": True},
         }))
+        blender(TAKES, cls.path("takes.fbx"), cls.path("takes.glb"))
 
     @classmethod
     def tearDownClass(cls):
@@ -268,6 +295,42 @@ class OtherFilesTest(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertRegex(err, "there is no camera called Drone; .*Main.*Side")
 
+    def test_a_new_camera(self):
+        info, scene = self.check(self.path("thirty.fbx"), "--camera", "new")
+        self.assertEqual(scene["camera"], "Added camera")
+        self.assertIn("a camera that shows the whole model", info["source"]["added"])
+        code, out, err = tool("film", self.path("thirty.fbx"), "--out", self.path("main"), *SMALL,
+                              "--frames", "1")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Camera    Main (--camera new shows the whole model)", out)
+
+    def test_an_upright_film_shows_the_whole_model(self):
+        pictures, _ = self.film(self.path("thirty.fbx"), "upright", "--frames", "0,9",
+                                "--resolution", "36x64", "--camera", "new")
+        for picture in pictures:
+            blue = [number % 36 for number, (red, _, blue) in enumerate(picture) if blue > 2 * red]
+            self.assertTrue(blue)
+            self.assertTrue(0 < min(blue) and max(blue) < 35, "it is cut off at a side")
+
+    def test_another_animation(self):
+        for name in ("takes.fbx", "takes.glb"):
+            with self.subTest(name=name):
+                for option, frames, axis in ((["--animation", "walk"], 10, 0),
+                                             (["--animation", "Jump"], 20, 2)):
+                    info, scene = self.check(self.path(name), *option)
+                    self.assertEqual(scene["frames"], frames)
+                    self.assertRegex(" ".join(info["source"]["notes"]), "the file has 2 animations "
+                                     r"\(.*\); this one is (Box\|)?" + option[1].capitalize())
+                    size = info["source"]["size_meters"]
+                    self.assertAlmostEqual(size[axis], 4, 2)
+                    self.assertAlmostEqual(size[2 - axis], 2, 2)
+                code, _, err = tool("check", self.path(name), "--animation", "Fly")
+                self.assertEqual(code, 2)
+                self.assertRegex(err, "there is no animation called Fly; the file has .*Walk")
+        code, _, err = tool("check", self.path("teapot.blend"), "--animation", "Walk")
+        self.assertEqual(code, 2)
+        self.assertIn("choose the animation in Blender", err)
+
     def test_without_camera_and_light(self):
         for name in ("huge.usdc", "tiny.fbx", "tiny.usdz",
                      os.path.join("Mijn scènes", "Café één (2).gltf")):
@@ -304,14 +367,17 @@ class OtherFilesTest(unittest.TestCase):
         self.assertRegex(out, r"missing: .*wood\.png")
         code, _, err = tool("film", lonely, "--out", os.path.join(folder, "film"), *SMALL)
         self.assertEqual(code, 2)
-        self.assertRegex(err, r"1 file is missing \(.*wood\.png\)\. Put it back, or add --allow")
+        self.assertRegex(err, r"1 file is missing \(.*wood\.png\)\. Put it next to post\.usda, or "
+                         "add --allow-missing")
         pictures, _ = self.film(lonely, os.path.join(folder, "film"), "--frames", "1",
                                 "--allow-missing")
         self.assert_good_picture(pictures[0])
         self.assertFalse(self.shows_green(pictures[0]))
         code, out, _ = tool("pack", lonely, "--out", os.path.join(folder, "packed"))
         self.assertEqual(code, 1)
-        self.assertRegex(out, r"not packed \(image, missing\): .*wood\.png")
+        self.assertRegex(out, r"missing \(image\): .*wood\.png")
+        shutil.copy(info["files"][0]["path"], folder)
+        self.assertTrue(self.check(lonely)[0]["review"]["ready"])
 
     def test_pictures_in_another_folder(self):
         """A project has its scenes in one folder and its pictures in another."""
@@ -341,8 +407,9 @@ class OtherFilesTest(unittest.TestCase):
         self.assertIn("1 frame from the last time", out)
         self.assertEqual(os.stat(self.path("again", "frame_0001.png")).st_mtime, 1)
         shutil.copy(self.path("tiny.usdz"), scene)  # another scene with the same name
-        _, out = self.film(scene, "again", "--frames", "1-3")
-        self.assertNotIn("from the last time", out)
+        code, _, err = tool("film", scene, "--out", self.path("again"), *SMALL, "--frames", "1-3")
+        self.assertEqual(code, 2)
+        self.assertIn("already has 3 frames of again.usdz", err)
 
     def test_estimate(self):
         code, out, err = tool("estimate", "--json", self.path("teapot.glb"), *SMALL)
@@ -374,6 +441,23 @@ class OtherFilesTest(unittest.TestCase):
                 self.assertIn(name + ": ", err)
                 self.assertNotIn("Traceback", err)
                 self.assertEqual(len(err.strip().splitlines()), 1)
+
+    def test_a_part_that_is_not_there(self):
+        folder = tempfile.mkdtemp(dir=self.dir)
+        lonely = os.path.join(folder, "one.gltf")
+        shutil.copy(self.path("Mijn scènes", "Café één (2).gltf"), lonely)
+        code, _, err = tool("check", lonely)
+        self.assertEqual(code, 2)
+        self.assertRegex(err, r"put .*\.bin beside this file, or save the scene as \.glb")
+        scene = os.path.join(folder, "two.usda")
+        with open(scene, "w", encoding="utf-8") as f:
+            f.write('#usda 1.0\n(\n    subLayers = [@./gone.usda@]\n)\n'
+                    'def Mesh "A"\n{\n    int[] faceVertexCounts = [3]\n'
+                    '    int[] faceVertexIndices = [0, 1, 2]\n'
+                    '    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n}\n')
+        info, _ = self.check(scene)
+        self.assertEqual(info["source"]["lost"],
+                         ["gone.usda, a part of this scene: put it in the folder of the file"])
 
 
 if __name__ == "__main__":

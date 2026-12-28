@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import tempfile
 import unittest
 
@@ -55,8 +56,11 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(cli.parse_frames("1,5,10-12"), [1, 5, 10, 11, 12])
         self.assertEqual(cli.parse_frames("-2-1"), [-2, -1, 0, 1])
         self.assertEqual(cli.parse_frames("7"), [7])
-        for bad in ("5-1", "", "a-b", "1-200000"):
+        for bad in ("5-1", "1-200000"):
             with self.subTest(spec=bad), self.assertRaises(ValueError):
+                cli.parse_frames(bad)
+        for bad in ("", "a-b", "1:20", "1-", "1.5"):
+            with self.subTest(spec=bad), self.assertRaisesRegex(ValueError, "write the frames as"):
                 cli.parse_frames(bad)
 
     def test_resolution(self):
@@ -106,8 +110,8 @@ class ProgressTest(unittest.TestCase):
 
     def test_log(self):
         self.assertEqual(self.follow(terminal=False).splitlines(), [
-            "Machine   Apple M5 Max with Blender 5.2.3", "Frame     2 in 1.2s", "Frame     3 in 1.2s",
-            "Frame     4 in 1.2s"])
+            "Machine   Apple M5 Max with Blender 5.2.3", "Frame     2 in 1.2s",
+            "Frame     3 in 1.2s", "Frame     4 in 1.2s"])
 
     def test_terminal(self):
         text = re.sub(r"\x1b\[[\d;]*[mK]", "", self.follow(terminal=True))
@@ -130,24 +134,42 @@ class ProgressTest(unittest.TestCase):
             self.assertEqual(cli.describe_device(device), text + " with Blender 5.2.6")
 
 
-class FinishedTest(unittest.TestCase):
-    def test_only_a_manifest_of_the_same_render_counts(self):
-        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
-            manifest = os.path.join(tmp, "manifest.json")
-            self.assertEqual(cli.finished_frames(manifest, "a", {1}), [])
-            frame = {"frame": 1, "file": "frame_0001.png", "sha256": cli.sha256(__file__)}
-            with open(__file__, "rb") as f, open(os.path.join(tmp, frame["file"]), "wb") as to:
-                to.write(f.read())
-            for text, mark, wanted, found in (
-                    ({"fingerprint": "a", "frames": [frame]}, "a", {1, 2}, [frame]),
-                    ({"fingerprint": "a", "frames": [frame]}, "a", {2}, []),
-                    ({"fingerprint": "a", "frames": [frame]}, "b", {1}, []),
-                    ({"fingerprint": "a", "frames": [dict(frame, sha256="0")]}, "a", {1}, []),
-                    ({"fingerprint": "a", "frames": [{"frame": 1}]}, "a", {1}, []),
-                    ({"fingerprint": "a"}, "a", {1}, []), ([], "a", {1}, []), (None, "a", {1}, [])):
-                with self.subTest(text=text, mark=mark, wanted=wanted):
-                    apps.write_json(manifest, text)
-                    self.assertEqual(cli.finished_frames(manifest, mark, wanted), found)
+class EarlierRenderTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="qubera-render-test-")
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.frame = {"frame": 1, "file": "frame_0001.png", "sha256": cli.sha256(__file__)}
+        shutil.copy(__file__, os.path.join(self.dir, self.frame["file"]))
+
+    def test_frames_that_are_still_the_same_count(self):
+        frame = self.frame
+        self.assertIsNone(cli.read_manifest(self.dir))
+        for text, found in (
+                ({"fingerprint": "a", "frames": [frame]}, [frame]),
+                ({"fingerprint": "a", "frames": [], "other_frames": [frame]}, [frame]),
+                ({"fingerprint": "a", "frames": [dict(frame, sha256="0")]}, []),
+                ({"fingerprint": "a", "frames": [dict(frame, file="frame_0002.png")]}, []),
+                ({"fingerprint": "a", "frames": [dict(frame, file="../frame_0001.png")]}, []),
+                ({"fingerprint": "a", "frames": [{"frame": 1}]}, []),
+                ({"fingerprint": "a"}, []), ({"frames": [frame]}, []), ([], []), (None, [])):
+            with self.subTest(text=text):
+                apps.write_json(os.path.join(self.dir, "manifest.json"), text)
+                self.assertEqual(cli.finished_frames(self.dir, cli.read_manifest(self.dir)), found)
+
+    def test_another_render_is_safe(self):
+        earlier = {"fingerprint": "a", "scene_file": "robot.usd", "resolution": [1920, 1080],
+                   "samples": 256, "frames": [self.frame]}
+        for name in ("film.mp4", "manifest.json", "notes.txt"):
+            apps.write_json(os.path.join(self.dir, name), {})
+        with self.assertRaisesRegex(
+                apps.AppError, r"already has 1 frame of robot\.usd at 1920 x 1080 with 256 "
+                "samples, and this render is different. Choose another folder, or add --replace"):
+            cli.make_room(self.dir, earlier, replace=False)
+        self.assertEqual(len(os.listdir(self.dir)), 4)
+        cli.make_room(self.dir, earlier, replace=True)
+        self.assertEqual(os.listdir(self.dir), ["notes.txt"])
+        cli.make_room(self.dir, earlier, replace=False)  # there is nothing left to lose
 
 
 class FingerprintTest(unittest.TestCase):
@@ -188,11 +210,10 @@ class OutputFolderTest(unittest.TestCase):
             with self.subTest(name=name):
                 with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
                     apps.write_json(os.path.join(tmp, name), {"frames": []})
-                    if refused:
-                        with self.assertRaisesRegex(apps.AppError, name + " is already there"):
-                            cli.refuse_other_files(tmp)
-                        apps.write_json(os.path.join(tmp, "manifest.json"), {"fingerprint": "a"})
-                    cli.refuse_other_files(tmp)
+                    with self.assertRaisesRegex(
+                            apps.AppError, name + " is already there"
+                    ) if refused else contextlib.nullcontext():
+                        cli.refuse_other_files(tmp)
 
     @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs a user that can be refused")
     def test_no_permission(self):
@@ -202,6 +223,30 @@ class OutputFolderTest(unittest.TestCase):
                                     (os.path.join(tmp, "frames"), "cannot make the folder")):
                 with self.subTest(folder=folder), self.assertRaisesRegex(apps.AppError, message):
                     cli.output_folder(folder)
+
+
+class NameTest(unittest.TestCase):
+    def test_paths_that_go_wrong(self):
+        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
+            for command, message in (
+                    (["check", tmp], "is a folder, so choose the scene in it"),
+                    (["check", os.path.join(tmp, "robot.usd")], "no such file"),
+                    (["pack", "my", "robot.usd", "--out", tmp], "put quotes around a path")):
+                with self.subTest(command=command):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err), contextlib.suppress(SystemExit):
+                        self.assertEqual(cli.main(command), 2)
+                    self.assertIn(message, err.getvalue())
+
+    def test_a_scene_with_almost_that_name(self):
+        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
+            for name in ("robot.usda", "robot.usd.txt"):
+                open(os.path.join(tmp, name), "w").close()
+            for name, near in (("robot.usd", "robot.usda"), ("castle.usd", None),
+                               (os.path.join("gone", "robot.usd"), None)):
+                with self.subTest(name=name):
+                    self.assertEqual(cli.suggestion(os.path.join(tmp, name)),
+                                     ". Did you mean %s?" % os.path.join(tmp, near) if near else "")
 
 
 class EngineTest(unittest.TestCase):
@@ -331,7 +376,9 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(data["review"]["problems_for_qubera"], [
             "run pack first, because Qubera renders a .blend file",
             "the .blend is 3 GB, and Qubera takes up to 2 GB",
-            "pack it with Blender 5.2, the one that Qubera uses"])
+            "pack it with Blender 5.2, the one that Qubera uses: add --blender and its path"])
+        data["files"][0]["exists"] = False
+        self.assertIn("- 1 file is missing, so put it next to shot.usdz", self.printed(data))
         source.update(program=None, program_version=None)
         self.assertIn("(USD, opened with Blender 5.2.3)", self.printed(data)[0])
 

@@ -57,11 +57,12 @@ def page():
 def comparable(text):
     for pattern, stand_in in (
             (r"Blender [\d.]+( LTS)?", "Blender"),
-            (r"(?m)^Machine   .*$", "Machine"),
+            (r"^Machine   .*$", "Machine"),
             (r"\d+ x \d+", "SIZE"),
             (r"with \d+ samples?", "with SAMPLES"),
+            (r" in (\d+m )?\d+s$", ""),
             (r"(\d+m )?\d+(\.\d+)?s\b", "TIME")):
-        text = re.sub(pattern, stand_in, text)
+        text = re.sub(pattern, stand_in, text, flags=re.M)
     return text.rstrip("\n")
 
 
@@ -92,7 +93,7 @@ class ReadmeTest(unittest.TestCase):
 class FactsTest(unittest.TestCase):
     def test_film_and_estimate_have_the_options_in_the_table(self):
         rows = re.findall(r"^\| `(--.+?)` \| (.*) \|$", page(), re.M)
-        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(rows), 7)
         for option, text in rows:
             for command in ("film",) if "`film`" in text else ("film", "estimate"):
                 with self.subTest(command=command, option=option):

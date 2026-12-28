@@ -174,8 +174,8 @@ def _run_probe(cmd, options, result, on_line=None, timeout=None):
 
 
 def _blender(blender, script, scene=None):
-    """The command that runs SCRIPT in Blender, with add-ons off and the scripts in a scene off.
-    The arguments of the script come after it. An old Blender says so and stops."""
+    """The command that runs SCRIPT in Blender: offline, and with add-ons and the scripts in a scene
+    off. The arguments of the script come after it. An old Blender says so and stops."""
     old = ("import bpy, os; now = bpy.app.version; now < %r and "
            "(print('QR-OLD %%d.%%d' %% now[:2], flush=True), os._exit(4))" % (OLDEST,))
     return [
@@ -183,6 +183,7 @@ def _blender(blender, script, scene=None):
         "--background",
         "--factory-startup",
         "-noaudio",
+        "--offline-mode",
         "--disable-autoexec",
         "--python-exit-code", "3",
         "--python-expr", old,

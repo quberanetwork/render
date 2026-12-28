@@ -108,15 +108,20 @@ bpy.ops.wm.alembic_export(filepath=at("abc"), start=1, end=12)
 # What a scene shows on some frames: the points of each shape, the camera, lamps and colors.
 LOOK = """
 import json, os, sys, bpy
+from mathutils import Euler
 out, frames = sys.argv[-2], json.loads(sys.argv[-1])
 scene, found = bpy.context.scene, []
 for frame in frames:
     scene.frame_set(frame)
     graph = bpy.context.evaluated_depsgraph_get()
-    state = {"shapes": {}, "lamps": {}, "colors": {}, "hidden": sorted(
+    state = {"shapes": {}, "lamps": {}, "colors": {}, "paints": {}, "shifts": {}, "hidden": sorted(
         thing.name for thing in scene.objects if thing.hide_render)}
     for shown in graph.object_instances:
         thing = shown.object
+        if getattr(thing.data, "materials", None):
+            tint = getattr(thing.data, "color_attributes", None)
+            state["paints"][thing.name] = [thing.data.materials[0].name, [
+                round(part, 3) for part in tint[0].data[0].color] if tint else None]
         if thing.type == "MESH" and thing.name != "Ground":
             state["shapes"].setdefault(thing.name, []).extend(
                 [round(part, 5) for part in shown.matrix_world @ point.co]
@@ -130,6 +135,11 @@ for frame in frames:
                       if thing.type == "CAMERA" for seen in [thing.evaluated_get(graph).data]}
     state["looks"] = [-part for part in camera.matrix_world.to_3x3().normalized().col[2]]
     state["camera"] = camera.name
+    state["sky"] = [
+        node.inputs["Strength"].default_value if node.bl_idname == "ShaderNodeBackground" else
+        [round(part, 5) for row in Euler(node.inputs["Rotation"].default_value).to_matrix()
+         for part in row] for node in (scene.world.node_tree.nodes if scene.world else ())
+        if node.bl_idname in ("ShaderNodeBackground", "ShaderNodeMapping")]
     for material in bpy.data.materials:
         tree = material.evaluated_get(graph).node_tree
         for node in tree.nodes:
@@ -138,16 +148,50 @@ for frame in frames:
                     "picture" if node.inputs[name].is_linked else
                     list(value) if hasattr(value, "__len__") else value) for name in (
                         "Base Color", "Metallic", "Roughness", "Emission Color",
-                        "Transmission Weight") for value in [node.inputs[name].default_value]}
+                        "Transmission Weight", "Alpha", "Emission Strength") for value in [
+                            node.inputs[name].default_value]}
+            elif node.bl_idname == "ShaderNodeMapping":
+                state["shifts"][material.name] = [*node.inputs["Location"].default_value[:2],
+                                                  node.inputs["Rotation"].default_value[2],
+                                                  *node.inputs["Scale"].default_value[:2]]
     found.append(state)
 facts = {"states": found, "size": [scene.render.resolution_x, scene.render.resolution_y],
          "world": [node.bl_idname for node in scene.world.node_tree.nodes] if scene.world else None,
          "loose": len(bpy.data.cache_files) + len(bpy.data.libraries) + sum(
-             1 for image in bpy.data.images if image.source == "FILE" and not image.packed_file),
+             1 for image in bpy.data.images if image.source in ("FILE", "TILED")
+             and not image.packed_files),
          "pictures": [image.name for image in bpy.data.images if image.packed_file],
+         "tiles": {image.name: sorted(tile.number for tile in image.tiles)
+                   for image in bpy.data.images if image.source == "TILED"},
          "objects": [thing.name for thing in scene.objects]}
 with open(out, "w") as f:
     json.dump(facts, f)
+"""
+
+# The color of a material in the middle of each of 8 by 8 places on a square of 1 by 1.
+BAKE = """
+import json, sys, bpy
+out, scene, found = sys.argv[-1], bpy.context.scene, {}
+scene.render.engine, scene.cycles.device, scene.cycles.samples = "CYCLES", "CPU", 1
+scene.cycles.use_denoising, scene.render.bake.margin = False, 0
+picture = bpy.data.images.new("bake", 8, 8, float_buffer=True)
+picture.colorspace_settings.name = "Non-Color"
+for thing in [thing for thing in scene.objects if thing.name.startswith("Flat")]:
+    tree = thing.material_slots[0].material.node_tree
+    shader = next(n for n in tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled")
+    glow, target = tree.nodes.new("ShaderNodeEmission"), tree.nodes.new("ShaderNodeTexImage")
+    tree.links.new(shader.inputs["Base Color"].links[0].from_socket, glow.inputs[0])
+    tree.links.new(glow.outputs[0], next(
+        n for n in tree.nodes if n.bl_idname == "ShaderNodeOutputMaterial").inputs[0])
+    target.image, tree.nodes.active = picture, target
+    bpy.ops.object.select_all(action="DESELECT")
+    thing.select_set(True)
+    bpy.context.view_layer.objects.active = thing
+    bpy.ops.object.bake(type="EMIT")
+    colors = list(picture.pixels)
+    found[thing.name] = [[colors[4 * (8 * y + x):][:3] for x in range(8)] for y in range(8)]
+with open(out, "w") as f:
+    json.dump(found, f)
 """
 
 # The same points, as USD itself works them out: skins, forms, places and time.
@@ -291,6 +335,45 @@ def skinned(size, forms=False):
                  for frame, angle in moves.items()), ", ".join(map(str, size)), form, skin)
 
 
+def flat(name, reach=1):
+    """A square of 1 by 1, with the material that has its name. Its texture runs from 0 to REACH."""
+    return """
+    def Mesh "Flat%s" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (%d, 0), (%d, %d), (0, %d)] (interpolation = "vertex")
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/%s>
+    }""" % (name, reach, reach, reach, reach, name)
+
+
+def pattern(name, **steps):
+    """A material of MaterialX, from steps with a kind and settings. The step "color" is the one
+    that shows, and "<name" is what comes out of another step."""
+    return """
+    def Material "%s"
+    {
+        token outputs:mtlx:surface.connect = </World/%s/surface.outputs:out>
+        def Shader "surface"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            color3f inputs:base_color.connect = </World/%s/color.outputs:out>
+            token outputs:out
+        }%s
+    }""" % (name, name, name, "".join("""
+        def Shader "%s"
+        {
+            uniform token info:id = "%s"
+            %s
+            color3f outputs:out
+        }""" % (step, kind, "\n            ".join(
+            "%s%s" % (setting, " = " + value if value[0] != "<" else ".connect = </World/%s/%s"
+                      ".outputs:out>" % (name, value[1:])) for setting, value in settings.items()))
+                                      for step, (kind, settings) in steps.items()))
+
+
 def shader(name, kind, settings, output):
     return """
     def Material "%s"
@@ -417,6 +500,14 @@ class ConvertTest(unittest.TestCase):
                 wanted = self.usd_points(self.path(name + ".usda"), frames)
                 for frame, here, there in zip(frames, found["states"], wanted):
                     self.assert_same_points(here["shapes"]["Skin"], there["Skin"], 0.002)
+        # Houdini hides its skeletons, and an older file has none of the marks of today.
+        text = usd(skinned((1, 1, 1))).replace(' (prepend apiSchemas = ["SkelBindingAPI"])', "")
+        text = text.replace("uniform matrix4d[] bindTransforms", """token visibility = "invisible"
+            uniform token purpose = "guide"
+            uniform matrix4d[] bindTransforms""")
+        _, found = self.scene("older.usda", text, frames)
+        for here, there in zip(found["states"], self.usd_points(self.path("plain.usda"), frames)):
+            self.assert_same_points(here["shapes"]["Skin"], there["Skin"], 0.002)
 
     def test_things_that_change_in_usd(self):
         """A lamp that fades, a box that comes and goes, one with new points on every frame, and a
@@ -452,6 +543,176 @@ class ConvertTest(unittest.TestCase):
         for here, there in zip(heights, (1, 1 + 8 * 5 / 11, 1 + 8 * 6 / 11, 9)):
             self.assertAlmostEqual(here, there, 3)
         self.assertEqual(report["lost"], [])
+
+    def test_materials_that_change_in_usd(self):
+        """A plain color, a setting of the material itself, a shader of Arnold and a texture that
+        slides. Blender reads the first moment of each."""
+        self.write("fades/red.png", png((200, 20, 20)))
+        looks = {
+            "Plain": ("UsdPreviewSurface", "surface", [
+                "color3f inputs:diffuseColor.timeSamples = { 1: (1, 0, 0), 11: (0, 1, 0) }",
+                "float inputs:roughness.timeSamples = { 1: 0, 11: 1 }",
+                "color3f inputs:emissiveColor.timeSamples = { 1: (0, 0, 0), 11: (2, 2, 0) }"]),
+            "Above": ("UsdPreviewSurface", "surface", [
+                "color3f inputs:diffuseColor.connect = </World/Above.inputs:tint>"]),
+            "Arnold": ("arnold:standard_surface", "arnold:surface", [
+                "color3f inputs:base_color = (0.8, 0.4, 0.2)",
+                "float inputs:base.timeSamples = { 1: 1, 11: 0.5 }"])}
+        text = "".join(shader(name, kind, settings, output) + box("On" + name, (
+            "        rel material:binding = </World/%s>" % name))
+                       for name, (kind, output, settings) in looks.items())
+        text = text.replace('def Material "Above"\n    {', 'def Material "Above"\n    {\n        '
+                            "color3f inputs:tint.timeSamples = { 1: (1, 0, 0), 11: (0, 0, 1) }")
+        text += box("OnSlides", "        rel material:binding = </World/Slides>") + """
+    def Material "Slides"
+    {
+        token outputs:surface.connect = </World/Slides/shader.outputs:surface>
+        def Shader "shader"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </World/Slides/tex.outputs:rgb>
+            token outputs:surface
+        }
+        def Shader "tex"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @red.png@
+            float2 inputs:st.connect = </World/Slides/place.outputs:result>
+            float3 outputs:rgb
+        }
+        def Shader "place"
+        {
+            uniform token info:id = "UsdTransform2d"
+            float2 inputs:in.connect = </World/Slides/st.outputs:result>
+            float inputs:rotation.timeSamples = { 1: 0, 11: 90 }
+            float2 inputs:scale = (2, 2)
+            float2 inputs:translation.timeSamples = { 1: (0, 0), 11: (1, 3) }
+            float2 outputs:result
+        }
+        def Shader "st"
+        {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }
+    }"""
+        frames = (1, 6, 11)
+        report, found = self.scene("fades/fades.usda", usd(text, end=11), frames)
+        self.assertEqual(report["lost"], [])
+        for share, state in zip((0, 0.5, 1), found["states"]):
+            colors, most = state["colors"], 1 - 0.5 * share
+            for name, setting, wanted in (
+                    ("Plain", "Base Color", (1 - share, share, 0)),
+                    ("Plain", "Emission Color", (2 * share, 2 * share, 0)),
+                    ("Above", "Base Color", (1 - share, 0, share)),
+                    ("Arnold", "Base Color", (0.8 * most, 0.4 * most, 0.2 * most))):
+                for here, there in zip(colors[name][setting], wanted):
+                    self.assertAlmostEqual(here, there, 3, (name, setting, share))
+            self.assertAlmostEqual(colors["Plain"]["Roughness"], share, 3)
+            self.assertEqual(colors["Plain"]["Emission Strength"], 1)
+            for here, there in zip(state["shifts"]["Slides"], (
+                    share, 3 * share, math.radians(90 * share), 2, 2)):
+                self.assertAlmostEqual(here, there, 3)
+
+    def test_copies_points_and_hair_in_usd(self):
+        """Copies that fly up while the box they are made of slides away, colors that change, and
+        drops of which there are more later on."""
+        _, found = self.scene("swarm.usda", usd("""
+    def PointInstancer "Swarm"
+    {
+        rel prototypes = </World/Swarm/Kinds/Block>
+        int[] protoIndices = [0, 0]
+        point3f[] positions.timeSamples = { 1: [(0,0,0), (9,0,0)], 12: [(0,0,11), (9,0,11)] }
+        def Scope "Kinds"
+        {
+            def Xform "Block"
+            {
+                double3 xformOp:translate.timeSamples = { 1: (0, 0, 0), 12: (0, 11, 0) }
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+%s
+            }
+        }
+    }
+%s
+    def Points "Drops"
+    {
+        point3f[] points.timeSamples = { 1: [(0,-9,0)], 7: [(0,-9,3), (1,-9,3)] }
+        float[] widths = [0.5] (interpolation = "constant")
+        color3f[] primvars:displayColor = [(0.1, 0.1, 0.8)]
+    }
+    def BasisCurves "Hair"
+    {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2]
+        point3f[] points.timeSamples = { 1: [(0,-5,0), (0,-5,1)], 12: [(0,-5,0), (4,-5,1)] }
+        float[] widths = [0.2] (interpolation = "constant")
+        color3f[] primvars:displayColor = [(0.8, 0.1, 0.1)]
+    }""" % (box("Piece"), box("Tinted", "        color3f[] primvars:displayColor.timeSamples = "
+                             "{ 1: [(1, 0, 0)], 12: [(0, 0, 1)] }"))), (1, 12))
+        for step, state in zip((0, 11), found["states"]):
+            corners = state["shapes"]["Piece"]
+            self.assertEqual(len(corners), 16)
+            for n, (low, high) in enumerate(((-1, 10), (step - 1, step + 1), (step - 1, step + 1))):
+                self.assertAlmostEqual(min(corner[n] for corner in corners), low, 3)
+                self.assertAlmostEqual(max(corner[n] for corner in corners), high, 3)
+            self.assertEqual(state["paints"]["Tinted"][1], [1, 0, 0, 1] if not step else [0, 0, 1, 1])
+            self.assertEqual(state["paints"]["Drops"][1], [0.1, 0.1, 0.8, 1])
+            for here, there in zip(state["colors"][state["paints"]["Hair"][0]]["Base Color"],
+                                   (0.8, 0.1, 0.1)):
+                self.assertAlmostEqual(here, there, 3)
+
+    def test_what_changes_and_hides_in_gltf(self):
+        scene = json.loads(gltf("", nodes=[{"mesh": 0, "name": "Shows"}, {
+            "name": "Hides", "extensions": {"KHR_node_visibility": {"visible": False}},
+            "children": [2]}, {"mesh": 0, "name": "Behind"}]))
+        scene["scenes"][0]["nodes"] = [0, 1]
+        scene["materials"][0]["emissiveFactor"] = [0, 0, 0]
+        data = struct.pack("<8f", 0, 1, 0, 0, 0, 1, 0.5, 0)
+        scene["buffers"].append({"byteLength": 32, "uri": "data:application/octet-stream;base64,"
+                                 + base64.b64encode(data).decode()})
+        scene["bufferViews"] += [{"buffer": 1, "byteLength": 8},
+                                 {"buffer": 1, "byteOffset": 8, "byteLength": 24}]
+        scene["accessors"] += [{"bufferView": 2, "componentType": 5126, "count": 2,
+                                "type": "SCALAR", "min": [0], "max": [1]},
+                               {"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"}]
+        scene["animations"] = [{"samplers": [{"input": 2, "output": 3}], "channels": [{
+            "sampler": 0, "target": {"path": "pointer", "extensions": {"KHR_animation_pointer": {
+                "pointer": "/materials/0/emissiveFactor"}}}}]}]
+        scene["extensionsUsed"] = ["KHR_node_visibility", "KHR_animation_pointer"]
+        _, found = self.scene("glows.gltf", json.dumps(scene), (0, 24))
+        self.assertEqual(list(found["states"][0]["shapes"]), ["Shows"])
+        for state, wanted in zip(found["states"], ((0, 0, 0), (1, 0.5, 0))):
+            look = state["colors"]["Look"]
+            self.assertEqual(look["Emission Strength"], 1)
+            for here, there in zip(look["Emission Color"], wanted):
+                self.assertAlmostEqual(here, there, 3)
+
+    def test_a_part_that_does_not_follow_its_group(self):
+        """Maya writes a skin like that. One stands by itself, one moves, and one is a copy."""
+        group = """
+    def Xform "Group%s"
+    {
+        double3 xformOp:translate.timeSamples = { 1: (0, 0, 0), 12: (11, 0, 0) }
+        float xformOp:rotateZ = 30
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+%s
+    }"""
+        still = """        double3 xformOp:translate = (0, 5, 0)
+        uniform token[] xformOpOrder = ["!resetXformStack!", "xformOp:translate"]"""
+        text = usd(group % ("", box("Follows") + box("Stays", still) + box("Moves", still.replace(
+            " = (0, 5, 0)", ".timeSamples = { 1: (0, -5, 0), 12: (0, -5, 11) }"))) +
+                   group % ("Copy", '    def "Part" (instanceable = true\n'
+                                    '    references = </Kept>) {}'))
+        text += '\nclass Xform "Kept"\n{%s}\n' % box("Copy", still.replace("5", "9"))
+        frames = (1, 6, 12)
+        _, found = self.scene("loose.usda", text, frames)
+        wanted = self.usd_points(self.write("loose-own.usda", text.replace(
+            "instanceable = true", "")), frames)
+        self.assertEqual(sorted(wanted[0]), ["Copy", "Follows", "Moves", "Stays"])
+        for here, there in zip(found["states"], wanted):
+            for name, points in there.items():
+                with self.subTest(name=name):
+                    self.assert_same_points(here["shapes"][name], points, 0.0001)
 
     def test_a_film_that_starts_before_frame_0(self):
         """Blender counts from 0. The cameras have a tiny film, a film that shrinks and no depth."""
@@ -513,6 +774,11 @@ class ConvertTest(unittest.TestCase):
         self.assertAlmostEqual(lamps[4][3], 0.2, 3)
         self.assertEqual([state["hidden"] for state in found["states"]],
                          [[], [], ["Small"], ["Small"], []])
+        for frame, state in zip((0, 4, 8, 12, 24), found["states"]):
+            paint, share = state["colors"]["Paint"], frame / 24
+            for here, there in zip(paint["Base Color"], (0.8 - 0.6 * share, 0.1 + 0.8 * share, 0.1)):
+                self.assertAlmostEqual(here, there, 3)
+            self.assertAlmostEqual(paint["Alpha"], 1 - 0.5 * share, 3)
         self.assertIn("Far_LOD0", found["objects"])
         for name in ("Far_LOD1", "Shut", "Behind"):
             self.assertNotIn(name, found["objects"])
@@ -522,6 +788,9 @@ class ConvertTest(unittest.TestCase):
                    for n, place in enumerate((0, -5, 1))]
             for here, there in zip(state["looks"], way):
                 self.assertAlmostEqual(here, there / math.hypot(*way), 3)
+        _, found = self.scene("zooms.fbx", fbx(view=True), (0, 12, 24))
+        for state, view in zip(found["states"], (40, 30, 20)):
+            self.assertAlmostEqual(state["lens"], 2 * math.tan(math.radians(view / 2)), 3)
 
     # Materials and light --------------------------------------------------------------------
 
@@ -538,10 +807,21 @@ class ConvertTest(unittest.TestCase):
                     "color3f inputs:diffuse = (0.7, 0.1, 0.1)",
                     "float inputs:reflect_glossiness = 0.8"], "vray:surface") + shader(
                 "Mtlx", "ND_standard_surface_surfaceshader", [
-                    "color3f inputs:base_color = (0.2, 0.3, 0.9)", "float inputs:transmission = 1"],
+                    "color3f inputs:transmission_color = (0.2, 0.3, 0.9)",
+                    "float inputs:transmission = 1"],
                 "mtlx:surface") + shader(
                 "Pxr", "PxrSurface", ["color3f inputs:diffuseColor = (0.3, 0.6, 0.9)"],
                 "ri:surface") + """
+    def Material "Unreal"
+    {
+        token outputs:unreal:surface.connect = </World/Unreal/asset.outputs:out>
+        def Shader "asset"
+        {
+            uniform token info:implementationSource = "sourceAsset"
+            uniform asset info:unreal:sourceAsset = @/Game/Looks/M_Wood.M_Wood@
+            token outputs:out
+        }
+    }
     def Material "Lost"
     {
         token outputs:surface.connect = </World/Lost/shader.outputs:surface>
@@ -596,11 +876,109 @@ class ConvertTest(unittest.TestCase):
         self.assertTrue(0.4 < colors["Lost"]["Base Color"][0] < 0.9, "it is not gray")
         same("Lost", "Emission Color", (0, 0, 0))
         self.assertEqual(colors["Plain"]["Base Color"], "picture")
+        self.assertEqual([os.path.basename(f["path"]) for f in report["files"] if not f["exists"]],
+                         ["wood.png"])  # and not the name that Unreal gives to a material
         self.assertEqual(found["pictures"], ["red.png"])
         self.assertEqual(report["lost"], [
             "texture wood.png of material Lost, with a plain color in its place"])
         for maker in ("Arnold", "V-Ray", "MaterialX", "RenderMan"):
             self.assertTrue(any("made for %s" % maker in note for note in report["notes"]), maker)
+
+    def bake(self, blend):
+        """The colors on each square of a scene, row by row from below."""
+        out = os.path.join(tempfile.mkdtemp(dir=self.dir), "colors.json")
+        subprocess.run([BLENDER, "-b", "--factory-startup", "-noaudio", "--python-exit-code", "3",
+                        blend, "--python-expr", BAKE, "--", out],
+                       check=True, capture_output=True, timeout=300)
+        with open(out) as f:
+            return json.load(f)
+
+    def test_patterns_of_materialx(self):
+        """A pattern is computed again in Blender, and gives the same colors."""
+        red, blue = (0.9, 0.2, 0.1), (0.1, 0.3, 0.8)
+        two = {"color3f inputs:color1": str(red), "color3f inputs:color2": str(blue)}
+        text = usd("".join(map(flat, ("Checks", "Ramp", "Noise", "Turn"))) + pattern(
+            "Checks", color=("ND_checkerboard_color3", dict(
+                two, **{"float2 inputs:uvtiling": "(4, 2)"}))) + pattern(
+            "Ramp", color=("ND_mix_color3", {
+                "color3f inputs:bg": str(red), "color3f inputs:fg": str(blue),
+                "float inputs:mix": "<part"}), part=("ND_smoothstep_float", {
+                    "float inputs:in": "<across", "float inputs:low": "0.25",
+                    "float inputs:high": "0.75"}), across=("ND_extract_vector2", {
+                        "float2 inputs:in": "<place", "int inputs:index": "0"}),
+            place=("ND_texcoord_vector2", {})) + pattern(
+            "Noise", color=("ND_combine3_color3", {"float inputs:in1": "<noise"}), noise=(
+                "ND_noise3d_float", {"float inputs:amplitude": "0.5", "float inputs:pivot": "0.5",
+                                     "float3 inputs:position": "<large"}), large=(
+                "ND_multiply_vector3FA", {"float3 inputs:in1": "<place", "float inputs:in2": "4"}),
+            place=("ND_position_vector3", {})) + pattern(
+            "Turn", color=("ND_ramplr_color3", {
+                "color3f inputs:valuel": str(red), "color3f inputs:valuer": str(blue),
+                "float2 inputs:texcoord": "<turned"}), turned=("ND_place2d_vector2", {
+                    "float2 inputs:pivot": "(0.5, 0.5)", "float inputs:rotate": "90",
+                    "float2 inputs:texcoord": "<place"}), place=("ND_texcoord_vector2", {})), end=1)
+        report, _ = self.scene("patterns.usda", text)
+        self.assertEqual(report["lost"], [])
+        found = self.bake(report["scene_file"])
+
+        def between(share):
+            return [a * (1 - share) + b * share for a, b in zip(red, blue)]
+
+        for y in range(8):
+            for x in range(8):
+                across, up = (x + 0.5) / 8, (y + 0.5) / 8
+                share = min(1, max(0, (across - 0.25) / 0.5))
+                wanted = {"FlatChecks": between((x // 2 + y // 4 + 1) % 2),
+                          "FlatRamp": between(share * share * (3 - 2 * share)),
+                          "FlatTurn": between(up)}
+                for name, color in wanted.items():
+                    for here, there in zip(found[name][y][x], color):
+                        self.assertAlmostEqual(here, there, 2, "%s at %d, %d" % (name, x, y))
+        # The noise of MaterialX in three of these places, worked out by hand from its own rules.
+        for (x, y), wanted in NOISE.items():
+            self.assertAlmostEqual(found["FlatNoise"][y][x][0], wanted, 2)
+
+    def test_textures_in_tiles(self):
+        """A texture in tiles comes along with all of them, also when a file names only the first.
+        A tile that is not there is gray."""
+        colors = {1001: (200, 40, 40), 1002: (40, 160, 60), 1011: (50, 60, 200)}
+        for number, color in colors.items():
+            self.write("tiles/wall.%d.png" % number, png(color))
+        self.write("tiles/wall.mtl", "newmtl wall\nmap_Kd wall.1001.png\n")
+        square = "v 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nv 2 0 0\nv 2 0 1\nvt 0 0\nvt 1 0\nvt 1 1\n" \
+                 "vt 0 1\nvt 2 0\nvt 2 1\n"
+        text = usd(flat("Wall", 2) + flat("Mixed") + pattern("Mixed", color=(
+            "ND_multiply_color3FA", {"color3f inputs:in1": "<wall", "float inputs:in2": "0.5"}),
+            wall=("ND_image_color3", {"asset inputs:file": "@wall.<UDIM>.png@"})) + """
+    def Material "Wall"
+    {
+        token outputs:surface.connect = </World/Wall/shader.outputs:surface>
+        def Shader "shader"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </World/Wall/tex.outputs:rgb>
+            token outputs:surface
+        }
+        def Shader "tex"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @wall.<UDIM>.png@
+            float3 outputs:rgb
+        }
+    }""", end=1).replace("int[] faceVertexCounts = [4]", "int[] faceVertexCounts = [4, 4]", 1).replace(
+            "[0, 1, 2, 3]", "[0, 1, 2, 3, 4, 5, 6, 7]", 1).replace(
+            "(0, 1, 0)]", "(0, 1, 0), (1, 1, 0), (2, 1, 0), (2, 2, 0), (1, 2, 0)]", 1).replace(
+            "[(0, 0), (2, 0), (2, 2), (0, 2)]", "[(0, 0), (1, 0), (1, 1), (0, 1), (1, 1), (2, 1),"
+            " (2, 2), (1, 2)]", 1)
+        for name, data, tiles, lost in (
+                ("tiles/wall.obj", "mtllib wall.mtl\n" + square + "usemtl wall\nf 1/1 2/2 3/3 4/4\n"
+                 "f 2/2 5/5 6/6 3/3\n", [1001, 1002, 1011], []),
+                ("tiles/wall.usda", text, [1001, 1002, 1011, 1012], [
+                    "1 tile of texture wall.<UDIM>.png, with plain gray in its place"])):
+            with self.subTest(name=name):
+                report, found = self.scene(name, data)
+                self.assertEqual(report["lost"], lost)
+                self.assertIn(tiles, found["tiles"].values())
 
     def test_light_of_the_sky(self):
         self.write("sky/sky.png", png((90, 120, 200)))
@@ -614,6 +992,43 @@ class ConvertTest(unittest.TestCase):
     }""" % line, end=1))
                 self.assertEqual("ShaderNodeTexEnvironment" in found["world"], name == "sky")
                 self.assertFalse(any("light" in text for text in report["added"]), report["added"])
+
+    def test_a_sky_that_turns_and_fades(self):
+        """Halfway it shows the same as a sky that stands still in that place."""
+        self.write("sky/sky.png", png((90, 120, 200)))
+        looks = {}
+        for name, turn, light in (
+                ("turning", ".timeSamples = { 1: (0, 0, 0), 11: (20, 70, 35) }",
+                 ".timeSamples = { 1: 1, 11: 4 }"), ("still", " = (10, 35, 17.5)", " = 2.5")):
+            report, found = self.scene("sky/%s.usda" % name, usd(box() + """
+    def DomeLight "Sky"
+    {
+        float inputs:intensity%s
+        asset inputs:texture:file = @sky.png@
+        float3 xformOp:rotateXYZ%s
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }""" % (light, turn), end=11), (1, 6, 11))
+            self.assertEqual(report["frame_end"], 11 if name == "turning" else 1)
+            looks[name] = [sorted(state["sky"], key=str) for state in found["states"]]
+        self.assertEqual(len(looks["still"][0]), 2)
+        for here, there in zip(looks["turning"][1], looks["still"][1]):
+            for a, b in zip(*(one if isinstance(one, list) else [one] for one in (here, there))):
+                self.assertAlmostEqual(a, b, 3)
+        self.assertNotEqual(looks["turning"][0], looks["turning"][2])
+
+    def test_a_part_that_is_not_there(self):
+        """The rest of the scene still comes, and the report names the part."""
+        parts = '\n    def "Tree" (references = @parts/tree.usda@) {}'
+        report, found = self.scene("alone.usda", usd(box() + parts, end=1))
+        self.assertEqual(list(found["states"][0]["shapes"]), ["Box"])
+        self.assertTrue(any("tree.usda" in text for text in report["lost"]), report["lost"])
+        report, found = self.scene("sky/lost.usda", usd(box() + """
+    def DomeLight "Sky"
+    {
+        asset inputs:texture:file = @elsewhere/sunset.exr@
+    }""", end=1))
+        self.assertTrue(any("sunset.exr" in text for text in report["lost"]), report["lost"])
+        self.assertEqual(report["counts"]["missing_images"], 1)
 
     def test_the_camera_that_the_file_marks(self):
         cameras = "".join("""
@@ -632,6 +1047,8 @@ class ConvertTest(unittest.TestCase):
         uniform int2 resolution = (1280, 960)
     }""", end=1))
         self.assertEqual((report["camera"], found["size"]), ("Second", [1280, 960]))
+        _, found = self.scene("no-height.usda", usd(box() + cameras.replace("= 24", "= 0"), end=1))
+        self.assertEqual(found["size"], [1920, 1080])  # as Cinema 4D writes it
         self.assertEqual(self.convert(self.path("marked.usda"), camera="first")["camera"], "First")
         wrong = self.convert(self.path("marked.usda"), camera="Third")
         self.assertEqual(wrong["code"], "no_camera")
@@ -697,6 +1114,12 @@ class ConvertTest(unittest.TestCase):
         # The same files on your own computer, when you say that it is fine.
         report = self.convert(self.path("inside", "texture0.usda"), outside=True)
         self.assertEqual(report["counts"]["images"], 1)
+        # A download often has the model in one folder, and its textures in the one beside it.
+        self.write("download/Textures/wood.png", png((120, 80, 40)))
+        self.write("download/source/box.mtl", files["box0.mtl"].replace(paths[0], "C:\\w\\wood.png"))
+        beside = self.write("download/source/box.obj", files["box0.obj"].replace("box0", "box"))
+        for outside, wanted in ((True, 1), (False, 0)):
+            self.assertEqual(self.convert(beside, outside=outside)["counts"]["images"], wanted)
 
     def test_zip_files(self):
         def make(name, entries, how=zipfile.ZIP_DEFLATED):
@@ -755,7 +1178,7 @@ class ConvertTest(unittest.TestCase):
                 files["cut%d.%s" % (part * 10, kind)] = data[:int(len(data) * part)]
         files.update({
             "page.fbx": b"<!DOCTYPE html><html><body>404</body></html>",
-            "scene.c4d": b"QC4DC4D6" * 9, "scene.max": b"\xd0\xcf\x11\xe0" * 9,
+            "scene.ma": b"//Maya ASCII " * 9, "scene.max": b"\xd0\xcf\x11\xe0" * 9,
             "text.usda": b"hello",
             "no-shape.usda": usd('    def Xform "Empty" {}').encode(),
             "hidden.usda": usd(box("Box", '        token visibility = "invisible"')).encode(),
@@ -778,7 +1201,7 @@ class ConvertTest(unittest.TestCase):
                 self.assertEqual(report["code"], codes.get(name, "unreadable"), report["error"])
                 self.assertEqual(len(report["error"].splitlines()), 1)
                 self.assertLess(len(report["error"]), 300)
-        for name in ("scene.c4d", "scene.max"):
+        for name in ("scene.ma", "scene.max"):
             self.assertEqual(reports[name]["error"], OTHER_FILE)
 
     def test_names_of_a_stranger(self):
@@ -815,7 +1238,7 @@ def gltf(picture, nodes=None, count=3, material="Look"):
     return json.dumps(scene)
 
 
-def fbx():
+def fbx(view=False):
     """A small FBX file in its text form, as Maya and 3ds Max write it: two boxes, a hidden box with
     another one on it, a lamp that fades, a camera with a target, and a shape in three levels of
     detail."""
@@ -883,8 +1306,8 @@ def fbx():
         + '\n\t\tTypeFlags: "Light"')
     model(210, "Shot", "Camera", (0, 100, 500))
     add(211, "NodeAttribute", "Camera", ("NodeAttribute", "Shot"), settings(
-        '"FocalLength", "Number", "", "A",35', '"ApertureMode", "enum", "", "",3')
-        + '\n\t\tTypeFlags: "Camera"')
+        '"FocalLength", "Number", "", "A",35', '"FieldOfView", "FieldOfView", "", "A",40',
+        '"ApertureMode", "enum", "", "",%d' % (1 if view else 3)) + '\n\t\tTypeFlags: "Camera"')
     model(220, "Shot.Target", "Null", (0, 50, 0))
     links += ['"OO",201,200', '"OO",211,210', '"OP",220,210, "LookAtProperty"']
     slide = [(0, 0), (24, 60)]
@@ -893,6 +1316,10 @@ def fbx():
     change(320, 110, "Visibility", {"Visibility": [(0, 1), (8, 0), (16, 1)]}, 2)
     change(330, 201, "Intensity", {"Intensity": [(0, 100), (12, 20), (24, 100)]})
     change(340, 201, "Color", {"X": [(0, 1)], "Y": [(0, 1), (24, 0.5)], "Z": [(0, 1), (24, 0.2)]})
+    change(350, 90, "DiffuseColor", {"X": [(0, 0.8), (24, 0.2)], "Y": [(0, 0.1), (24, 0.9)]})
+    change(360, 90, "TransparencyFactor", {"TransparencyFactor": [(0, 0), (24, 0.5)]})
+    if view:
+        change(370, 211, "FieldOfView", {"FieldOfView": [(0, 40), (24, 20)]})
     return """; FBX 7.4.0 project file
 FBXHeaderExtension:  {
 	FBXHeaderVersion: 1003
@@ -933,6 +1360,7 @@ Takes:  {
 
 
 FBX = fbx()
+NOISE = {(1, 2): 0.3939, (4, 4): 0.4505, (6, 1): 0.6745}
 
 
 if __name__ == "__main__":

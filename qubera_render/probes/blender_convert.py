@@ -8,14 +8,16 @@ OPTIONS is JSON, or the path of a file with JSON:
   blend   where the .blend goes
   folder  nothing outside this folder is read; the folder of the file when left out
   outside  true: a path in the file may lead to anywhere on this computer. For your own files only
-  camera  the name of the camera to film with, when the file has more than one
+  camera  the name of the camera to film with, or "new" for one that shows the whole model
+  animation  the name of the animation to play, when the file has more than one
+  resolution  [width, height] of the film, so that a camera that is added shows all of the model
   facts_only  only look: no .blend, and nothing that takes long
   seconds  stop when it takes longer than this; an hour when left out
 
 The .blend holds everything: pictures are packed, and movement becomes keyframes, shape keys or a
 packed bake, so it renders the same on every computer. The report tells what was found, what was
 added and what looks different. A file that cannot be used gives {"error": "one sentence",
-"code": "unreadable", "no_shapes", "too_big" or "no_camera"}.
+"code": "unreadable", "no_shapes", "too_big", "no_camera" or "no_animation"}.
 
 This file stands on its own: it imports nothing else from this project.
 """
@@ -39,7 +41,7 @@ import zlib
 
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 KINDS = {
     ".usd": "USD", ".usda": "USD", ".usdc": "USD", ".usdz": "USD", ".fbx": "FBX", ".glb": "glTF",
@@ -49,7 +51,7 @@ PICTURES = {
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".hdr", ".tga", ".bmp", ".webp", ".psd",
     ".dds", ".jp2", ".tx", ".gif", ".sgi", ".rgb", ".cin", ".dpx",
 }
-VERSION = 3
+VERSION = 6
 MAX_BYTES = 4 * 2 ** 30  # of a scene with everything beside it
 MAX_FILES = 20000
 MAX_FRAMES = 100000
@@ -61,7 +63,8 @@ NO_SHAPE = "add a shape to this scene first, so that there is something to rende
 
 class Refuse(Exception):
     """This file cannot become a scene. The text is one sentence for the person who sent it, and
-    the code is the kind of sentence: unreadable, no_shapes, too_big or no_camera."""
+    the code is the kind of sentence: unreadable, no_shapes, too_big, no_camera or
+    no_animation."""
 
     def __init__(self, text, code="unreadable"):
         super().__init__(text)
@@ -80,6 +83,8 @@ class Report:
         self.cameras = self.lamps = self.colored = 0
         self.sizes = {}  # width and height of the film, by the name of the camera
         self.filmed = None  # the name of the camera that the file marks for the film
+        self.wanted = None  # the name of the animation that was asked for
+        self.film = None  # the width and height that were asked for
         self.files, self.added, self.lost, self.notes = [], [], [], []
         self.pictures, self.places, self.raised = {}, [], []
 
@@ -145,9 +150,12 @@ def count(number, word):
 # Files -------------------------------------------------------------------------------------
 
 
+BESIDE = {"textures", "texture", "tex", "maps", "images", "sourceimages"}
+
+
 class Folder:
     """The one folder that a file may read from. With OPEN a path in the file may lead to anywhere,
-    and only a search by name stays in here."""
+    and a search by name also looks in a folder with textures beside this one."""
 
     def __init__(self, path, open=False):
         self.root, self.open = os.path.realpath(path), open
@@ -180,7 +188,7 @@ class Folder:
             for other in others]
 
         def same_end(other):
-            parts = [part.lower() for part in other[len(self.root):].split(os.sep)]
+            parts = [part.lower() for part in os.path.relpath(other, self.root).split(os.sep)]
             same = 0
             while same < min(len(parts), len(wanted)) and parts[-1 - same] == wanted[-1 - same]:
                 same += 1
@@ -190,8 +198,11 @@ class Folder:
 
     def _index(self):
         if self.names is None:
-            self.names = {}
-            for path in walk(self.root):
+            self.names, places, above = {}, [self.root], os.path.dirname(self.root)
+            if self.open and os.access(above, os.R_OK):  # often source/ with textures/ beside it
+                places += [os.path.join(above, name) for name in sorted(os.listdir(above))
+                           if name.lower() in BESIDE]
+            for path in (path for place in places for path in walk(place)):
                 if self.holds(path) and os.path.isfile(path):
                     self.names.setdefault(os.path.basename(path).lower(), []).append(path)
         return self.names
@@ -358,8 +369,9 @@ def program_in(text, version=None):
         found = re.search(pattern, text, re.IGNORECASE)
         if found:
             if version is None:
-                after = re.match(r"[^\d]{0,24}?v?(\d+(?:\.\d+){0,3})", text[found.end():])
-                version = after and after[1]
+                after = re.match(r"([^\d]{0,24}?)v?(\d+(?:\.\d+){0,3})", text[found.end():])
+                version = after[2] if after and not re.search(r"gltf|export", after[1], re.I) else (
+                    None)
             if version and re.search(r"gltf blender", text, re.IGNORECASE):
                 version = ".".join(version.split(".")[:2])  # the rest is of the part that wrote it
             if version and name in ("Maya", "3ds Max", "MotionBuilder"):
@@ -581,7 +593,8 @@ def fbx_program(root):
 
 def prepare_fbx(path, folder, work, report):
     """A copy of the FBX file whose pictures have short names, so that Blender looks nowhere else.
-    Returns the path of the copy and what is known about the file."""
+    Materials that change are cut loose, because Blender stops for good on a color of which one
+    part stays the same: fbx_fades() does them. Returns the path and what is known about it."""
     try:
         root = read_fbx(path)
     except ValueError:
@@ -623,6 +636,13 @@ def prepare_fbx(path, folder, work, report):
                 if length:  # the same length, so that everything else keeps its place
                     copy.seek(place)
                     copy.write((token + "-" * length)[:length].encode())
+        materials = {node.values[0] for node in objects.all("Material") if node.values}
+        movers = {node.values[0] for node in objects.all("AnimationCurveNode") if node.values}
+        for link in (root.get("Connections") or Node("")).inside:
+            if len(link.values) > 3 and link.values[1] in movers and link.values[2] in materials:
+                place, length, _ = link.places[3] or (0, 0, 0)
+                copy.seek(place)
+                copy.write(b"-" * length)
     facts = {"root": root, "pictures": pictures}
     return target, facts
 
@@ -666,8 +686,9 @@ def fbx_takes(root):
 
 
 def fbx_movement(takes, report):
-    """Blender plays the first movement of each thing. Some programs write one for every pair of a
-    thing and a movement, so give each thing the first one in which it really moves. Returns the
+    """Blender plays the first movement of each thing. When every movement has things of its own,
+    like the pairs of some programs ("Rig|RigAction"), they belong together. Two that move the same
+    thing are a choice: then the one that was asked for counts, or else the first. Returns the
     names of the movements that are played."""
     order = {name: number for number, name in enumerate(takes)}
     actions = sorted(bpy.data.actions, key=lambda action: (
@@ -684,7 +705,7 @@ def fbx_movement(takes, report):
                         return True
         return False
 
-    played, choices = [], []
+    holders, moved = [], {}
     for blocks in (bpy.data.objects, bpy.data.cameras, bpy.data.shape_keys, bpy.data.materials):
         for block in blocks:
             for holder in (block, getattr(block, "node_tree", None)):
@@ -692,19 +713,49 @@ def fbx_movement(takes, report):
                 if not data or not data.action or not data.action_slot:
                     continue
                 name = data.action_slot.identifier
-                living = [(action, slot) for action in actions for slot in action.slots
-                          if slot.identifier == name and lives(action, slot)]
-                living.sort(key=lambda pair: "|" in pair[0].name and not (  # "Rig|RigAction"
+                pairs = [(action, slot) for action in actions for slot in action.slots
+                         if slot.identifier == name]
+                pairs.sort(key=lambda pair: "|" in pair[0].name and not (  # "Rig|RigAction"
                     pair[0].name.split("|")[1].startswith(block.name)))
-                if living:
-                    data.action, data.action_slot = living[0]
-                    played.append(living[0][0].name)
-                    named = [action.name for action, _ in living]
-                    choices = named if len(named) > len(choices) else choices
+                living = [pair for pair in pairs if lives(*pair)]
+                holders.append((data, pairs, living))
+                for action, _ in living:
+                    moved.setdefault(action.name, []).append(len(holders))
+    movers = [number for numbers in moved.values() for number in numbers]
+    if report.wanted:
+        playing = {action.name for action in actions if same_name(report.wanted, action.name)}
+        if not playing:
+            raise no_animation(report.wanted, takes)
+    elif any("|" in name for name in moved) or len(movers) == len(set(movers)):
+        playing = {living[0][0].name for _, _, living in holders if living}
+    else:
+        playing = {min(moved, key=lambda name: order.get(name, len(order)))}
+    choices = []
+    for data, pairs, living in holders:
+        named = [action.name for action, _ in living]
+        choices = named if len(named) > len(choices) else choices
+        there = [pair for pair in living + pairs if pair[0].name in playing]
+        if there:
+            data.action, data.action_slot = there[0]
+        elif living:  # it stands still in this one
+            data.action = None
     if len(choices) > 1:
+        this = next((name for name in choices if name in playing), choices[0])
         report.say("notes", "the file has %d animations (%s); this one is %s" % (
-            len(choices), names(choices), short(choices[0])))
-    return [name for name in takes if name in played]
+            len(choices), names(choices, 8), short(this)))
+    return [name for name in takes if name in playing]
+
+
+def same_name(wanted, name):
+    """Whether someone means this animation: "Walk" is also the one that is called "Rig|Walk"."""
+    return wanted.lower() in (name.lower(), name.split("|")[-1].lower())
+
+
+def no_animation(wanted, there):
+    there = [name for name in there if name]
+    return Refuse("there is no animation called %s; the file has %s" % (
+        short(wanted), names(there, 8) if there else "no names for its animation"),
+        "no_animation")
 
 
 def import_fbx(path, folder, work, report, scene):
@@ -739,17 +790,35 @@ def import_fbx(path, folder, work, report, scene):
         size = [(held[0][1].get("Aspect" + side) or [0])[0] for side in ("Width", "Height")]
         if min(size) >= 100 and size != [320, 200]:  # programs write a form here, or a real size
             report.sizes[name] = size if min(size) >= 700 else (size[0] / size[1], 1.0)
+        view, mode = ((held[0][1].get(setting) or [0])[0] for setting in (
+            "FieldOfView", "ApertureMode"))
+        data = getattr(bpy.data.objects.get(name), "data", None)
+        if isinstance(data, bpy.types.Camera) and mode in (1, 2) and 0 < view < 179 and not any(
+                curve.data_path == "lens" for curve in curves_of(data)):  # the view says it, and
+            film = data.sensor_width if mode == 1 else data.sensor_height  # not the lens
+            data.lens = film / 2 / math.tan(math.radians(view) / 2)
     fbx_levels(root)
     fbx_hidden(root, report.facts["program"])
     fbx_colors(root, report.facts["program"])
     fbx_lights(root)
+    curved = [fbx_name(node) for node in (root.get("Objects") or Node("")).all("Geometry")
+              if len(node.values) > 2 and re.search(r"nurbs?surface|nurbs?$|patch|boundary",
+                                                    str(node.values[2]), re.IGNORECASE)]
+    if curved:
+        report.say("lost", "%s of the kind NURBS (%s)" % (count(len(curved), "shape"),
+                                                          names(curved)))
+    movers, textures = ({node.values[0] for node in (root.get("Objects") or Node("")).all(kind)
+                         if node.values} for kind in ("AnimationCurveNode", "Texture"))
+    if any(child in movers and parent in textures for child, parent, _ in fbx_links(root)):
+        report.say("lost", "the sliding of a texture, which lies still in its first place")
     cached = fbx_caches(root)
     if cached:
         report.say("lost", "the animation of %s, which stands in a cache file beside the FBX file"
                    % names(cached))
     takes = fbx_takes(root)
-    played = fbx_movement(takes, report) or list(takes)[:1]
-    times = [takes[name] for name in played if takes[name] and takes[name][1] > takes[name][0]]
+    played = fbx_movement(takes, report)
+    times = [takes[name] for name in played or list(takes)[:1]
+             if takes[name] and takes[name][1] > takes[name][0]]
     if not times or not rate:
         fbx_targets(root, scene, [scene.frame_current])
         return None
@@ -759,10 +828,14 @@ def import_fbx(path, folder, work, report, scene):
     frames, seen = range(span[0], span[1] + 1), {}
     fbx_targets(root, scene, frames)
     try:
-        curves = fbx_curves(root, path, rate, frames)
+        curves = fbx_curves(root, path, rate, frames, played, bool(report.wanted))
     except (ValueError, zlib.error, struct.error):
         curves = {}
+    fades = {}
     for (kind, name, setting), values in curves.items():
+        if kind == "Material":
+            fades.setdefault(name, {})[setting] = values
+            continue
         owner = bpy.data.objects.get(name)
         if owner is None:
             continue
@@ -772,11 +845,59 @@ def import_fbx(path, folder, work, report, scene):
                 seen[part] = [a and b for a, b in zip(seen[part], there)] if part in seen else there
         elif owner.type == "LIGHT" and setting == "Color":
             animate(owner.data, "color", frames, values)
-        elif owner.type == "LIGHT":
+        elif owner.type == "LIGHT" and setting == "Intensity":
             owner.data["qr_change"] = [float(value) / 100 for value in values[:, 0]]
             owner.data["qr_frames"] = [frames[0], frames[-1]]
+        elif owner.type == "LIGHT" and owner.data.type == "SPOT" and setting == "OuterAngle":
+            animate(owner.data, "spot_size", frames, np.radians(np.clip(values[:, 0], 1, 180)))
+        elif owner.type == "CAMERA" and owner.data.type == "PERSP" and not any(
+                curve.data_path == "lens" for curve in curves_of(owner.data)):
+            said = [held.get(setting) for _, held in fbx_owned(root, "Camera").get(name, ())]
+            if said and said[0] and 0 < said[0][0] < 179:  # the view that the lens stands for
+                views = np.tan(np.radians(np.clip([said[0][0], *values[:, 0]], 0.1, 178)) / 2)
+                animate(owner.data, "lens", frames, owner.data.lens * views[0] / views[1:])
     come_and_go(seen, frames)
+    fbx_fades(root, fades, frames, report.facts["program"])
     return span
+
+
+def fbx_fades(root, fades, frames, program):
+    """Materials whose color, glow or glass changes during the film."""
+    said = {fbx_name(node): node.properties() for node in (
+        root.get("Objects") or Node("")).all("Material")}
+    for name, changes in fades.items():
+        material = bpy.data.materials.get(name)
+        shader = shader_of(material) if material else None
+
+        def now(setting, otherwise):
+            """A setting on every frame."""
+            fixed = [part for part in said.get(name, {}).get(setting) or ()
+                     if isinstance(part, (int, float))] or otherwise
+            return changes.get(setting, np.tile(np.array(fixed, float), (len(frames), 1)))
+
+        def put(socket, values):
+            entry = shader.inputs[socket] if shader else None
+            image = getattr(entry.links[0].from_node, "image", None) if entry and (
+                entry.is_linked) else None
+            if entry and (not entry.is_linked or image and image.get("missing")):
+                animate(material.node_tree, None, frames, values, entry=entry)
+
+        def color(kind):
+            values = now(kind + "Color", [0.8] * 3) * now(kind + "Factor", [1.0])
+            if program == "Cinema 4D":
+                values = np.array([linear(value) for value in values])
+            return np.column_stack([values[:, :3], np.ones(len(frames))])
+
+        if {"DiffuseColor", "DiffuseFactor"} & changes.keys():
+            put("Base Color", color("Diffuse"))
+        if {"EmissiveColor", "EmissiveFactor"} & changes.keys() and shader:
+            put("Emission Color", color("Emissive"))
+            shader.inputs["Emission Strength"].default_value = 1.0
+        if "Opacity" in changes:
+            put("Alpha", np.clip(changes["Opacity"][:, 0], 0, 1))
+        elif {"TransparentColor", "TransparencyFactor"} & changes.keys():
+            put("Alpha", np.clip(1 - now("TransparentColor", [1.0] * 3).mean(axis=1) * now(
+                "TransparencyFactor", [1.0])[:, 0], 0, 1))
 
 
 def linear(color):
@@ -952,12 +1073,17 @@ def fbx_hidden(root, program):
     bpy.data.batch_remove([owner for owner in gone if gone.issuperset(owner.children_recursive)])
 
 
-def fbx_curves(root, path, rate, frames):
-    """Lamps that change and things that come and go: {(kind, name, setting): values per frame}.
-    Blender reads how things move, and leaves this out."""
+def fbx_curves(root, path, rate, frames, played, only):
+    """Lamps and materials that change, and things that come and go: {(kind, name, setting): values
+    per frame}. Blender reads how things move, and leaves this out. They come from the movements
+    that are played and, unless ONLY those count, from one with the name of the thing itself."""
     objects = root.get("Objects") or Node("")
     owners = {node.values[0]: node for node in objects.all("Model") + objects.all("NodeAttribute")
-              if node.values}
+              + objects.all("Material") if node.values}
+    wanted = {"Camera": ("Visibility", "FieldOfView"), "Light": (
+        "Visibility", "Intensity", "Color", "OuterAngle"), "Material": (
+        "DiffuseColor", "DiffuseFactor", "EmissiveColor", "EmissiveFactor", "TransparentColor",
+        "TransparencyFactor", "Opacity")}
     curves = {node.values[0]: node for node in objects.all("AnimationCurve") if node.values}
     groups = {node.values[0] for node in objects.all("AnimationCurveNode") if node.values}
     links = list(fbx_links(root))
@@ -967,19 +1093,26 @@ def fbx_curves(root, path, rate, frames):
     for child, parent, what in links:
         if child in curves and parent in groups:
             parts.setdefault(parent, {})[str(what).split("|")[-1]] = curves[child]
+    stacks = {node.values[0]: fbx_name(node) for node in objects.all("AnimationStack")
+              if node.values}
+    layers = {child: stacks[parent] for child, parent, _ in links if parent in stacks}
+    movement = {child: layers[parent] for child, parent, _ in links if parent in layers}
     found = {}
     at = np.array(frames) / rate
     for child, parent, what in links:
-        if child not in parts or parent not in owners or what not in (
-                "Visibility", "Intensity", "Color"):
+        if child not in parts or parent not in owners:
             continue
         owner = owners[parent]
-        kind = str(owner.values[-1])
-        if what != "Visibility" and kind != "Light":
+        kind = "Material" if owner.name == "Material" else str(owner.values[-1])
+        if what not in wanted.get(kind, ("Visibility",)):
+            continue
+        name = fbx_name(owners.get(holder.get(parent), owner))
+        where = movement.get(child)
+        if where and played and where not in played and (only or not where.startswith(name + "|")):
             continue
         columns = []
-        for name in ("X", "Y", "Z") if what == "Color" else (what,):
-            curve = parts[child].get(name)
+        for part in ("X", "Y", "Z") if what.endswith("Color") else (what,):
+            curve = parts[child].get(part)
             lists = fbx_lists(path, curve) if curve is not None and curve.span else {}
             times, values = lists.get("KeyTime", ()), lists.get("KeyValueFloat", ())
             if len(times) and len(times) == len(values):
@@ -994,7 +1127,6 @@ def fbx_curves(root, path, rate, frames):
             else:
                 said = owner.properties().get(what) or [0, 0, 0]
                 columns.append(np.full(len(at), float(said[min(len(columns), len(said) - 1)])))
-        name = fbx_name(owners.get(holder.get(parent), owner))
         if any(np.ptp(column) > 1e-6 for column in columns):
             found.setdefault((kind, name, what), np.column_stack(columns))
     return found
@@ -1118,12 +1250,15 @@ def new_curve(block, path, index):
     return anim.action.fcurve_ensure_for_datablock(block, path, index=index)
 
 
-def animate(block, path, frames, values, held=False):
-    """Give a property a value on every frame. Only a number that changes gets keyframes."""
+def animate(block, path, frames, values, held=False, entry=None):
+    """Give a property a value on every frame. Only a number that changes gets keyframes. ENTRY is
+    the socket of a node in BLOCK, and stands for the path to it."""
     values = np.asarray(values, dtype=np.float64)
     rows = values.reshape(len(values), -1)
-    kind = type(getattr(block, path))
-    setattr(block, path, kind(values[0]) if values.ndim == 1 else [float(v) for v in rows[0]])
+    owner, name = (entry, "default_value") if entry else (block, path)
+    path = entry.path_from_id("default_value") if entry else path
+    kind = type(getattr(owner, name))
+    setattr(owner, name, kind(values[0]) if values.ndim == 1 else [float(v) for v in rows[0]])
     moves = False
     for index in range(rows.shape[1]):
         column = rows[:, index]
@@ -1174,10 +1309,13 @@ class UsdFiles:
             raise Refuse("the USD file is damaged, so export it again")
         absent = sorted(set(self.absent))
         if absent:
-            report.say("lost", ("%s, a part of this scene: with the whole folder in one .zip it "
-                                "comes along" if len(absent) == 1 else "%d parts of this scene (%%s"
-                                "): with the whole folder in one .zip they come along" % len(absent)
-                                ) % names(absent))
+            one = len(absent) == 1
+            how = ("put %s in the folder of the file" % ("it" if one else "them")
+                   if folder.open else "with the whole folder in one .zip %s along" % (
+                       "it comes" if one else "they come"))
+            report.say("lost", "%s: %s" % (
+                "%s, a part of this scene" % names(absent) if one else
+                "%d parts of this scene (%s)" % (len(absent), names(absent)), how))
 
     def _open(self, path):
         from pxr import Sdf, Tf, UsdUtils
@@ -1244,7 +1382,8 @@ class UsdFiles:
         found = self._tiles(asset, base) if "<UDIM>" in asset or "<UVTILE>" in asset else (
             full if full and os.path.isfile(full) and self.folder.holds(full) else
             self.folder.find(asset, base))
-        if is_layer or is_setting:  # and not a note about the file, like a picture for a list
+        known = os.path.splitext(name)[1].lower() in PICTURES | set(KINDS) | {".vdb", ".mtlx"}
+        if is_layer or is_setting and known:  # a name inside Unreal, or a note, is no file
             self.report.file(kind, found or name, bool(found))
         if is_layer and not found:
             self.absent.append(name)
@@ -1253,7 +1392,7 @@ class UsdFiles:
     def _tiles(self, asset, base):
         """The path of a picture in tiles, when at least one of them is here."""
         parts = re.split(r"<UDIM>|<UVTILE>", re.split(r"[\\/]", asset)[-1])
-        pattern = re.compile(r"\d{4}|u\d+_v\d+".join(map(re.escape, parts)), re.IGNORECASE)
+        pattern = re.compile(r"(?:\d{4}|u\d+_v\d+)".join(map(re.escape, parts)), re.IGNORECASE)
         there = os.path.dirname(os.path.join(base, asset.replace("\\", "/")))
         for paths in ([there] if self.folder.holds(there) and os.path.isdir(there) else []), None:
             files = ([os.path.join(folder, name) for folder in paths
@@ -1361,7 +1500,7 @@ class UsdMap(bpy.types.USDHook):
 
 
 def import_usd(path, folder, work, report, scene):
-    from pxr import Sdf, Tf, Usd, UsdGeom
+    from pxr import Sdf, Tf, Usd, UsdGeom, UsdShade
     files = UsdFiles(path, folder, report)
     root = files.root
     program, version = usd_program(files.layers.values())
@@ -1395,32 +1534,39 @@ def import_usd(path, folder, work, report, scene):
         flat.startTimeCode, flat.endTimeCode = span
         span = math.floor(span[0] + 1e-6), math.ceil(span[1] - 1e-6)
     frames = range(span[0], span[1] + 1) if span else range(1)
+    usd_ties(stage)
     usd_still(stage)
+    usd_loose(stage, frames)
     usd_skeletons(stage)
     usd_skins(stage)
     unseen = usd_visibility(stage, frames)
     usd_colors(stage)
     usd_subdivision(stage)
-    more = usd_materials(stage, report)
+    moving, looks, shifts = usd_fades(stage, frames, report)
+    more, woven = usd_materials(stage, report)
+    colored = any("geompropvalue" in str(UsdShade.Shader(prim).GetIdAttr().Get())
+                  for prim in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies())
+                  if prim.IsA(UsdShade.Shader)) if woven else False
     purposes = {UsdGeom.Imageable(prim).ComputePurpose() for prim in
                 Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies())
                 if prim.IsA(UsdGeom.Gprim)}
-    copy = os.path.join(work, "scene.usdc")
-    flat.Export(copy)
     domes = [prim for prim in stage.Traverse() if prim.GetTypeName() in ("DomeLight", "DomeLight_1")
              and UsdGeom.Imageable(prim).ComputeVisibility() != "invisible"]
     if domes:  # Blender only gives the light of the sky to a world that is there
         scene.world = bpy.data.worlds.new("World")
+    turning = usd_sky(stage, domes, frames)
     for dome in domes:
         name = report.picture_at(dome.GetName(), only=True)
         if name:
             report.say("lost", "the sky texture %s, with plain light in its place" % short(name))
+    copy = os.path.join(work, "scene.usdc")
+    flat.Export(copy)
     bpy.utils.register_class(UsdMap)
     try:
         call(bpy.ops.wm.usd_import, filepath=copy, import_subdivision=True,
              property_import_mode="NONE", import_textures_mode="IMPORT_PACK",
              import_proxy=not purposes & {"default", "render"}, import_guide=False,
-             import_all_materials=True, read_mesh_attributes=False,
+             import_all_materials=True, read_mesh_attributes=colored,
              mtl_purpose="MTL_FULL", validate_meshes=True, set_frame_range=False)
     finally:
         bpy.utils.unregister_class(UsdMap)
@@ -1429,7 +1575,10 @@ def import_usd(path, folder, work, report, scene):
     usd_flat_views(stage, made, frames)
     usd_plain_shapes(stage, made, report)
     add_more(stage, made, more, work)
+    weave(stage, made, woven, report, work, frames, moving)
+    fade(made, looks, shifts, frames)
     usd_lights(stage, made, frames, report)
+    turn_sky(scene, stage, turning, frames)
     for place, seen in unseen.items():
         for other, blocks in made.items():
             if other == place or other.startswith(place + "/"):
@@ -1442,6 +1591,7 @@ def import_usd(path, folder, work, report, scene):
     for owner in bpy.data.objects:
         if "qr_seen" in owner:
             del owner["qr_seen"]
+    usd_left(stage, report)
     return span
 
 
@@ -1469,6 +1619,28 @@ def usd_film(root, stage, made, report):
                 if size:
                     report.sizes[block.name] = tuple(size)
                 return
+
+
+def usd_left(stage, report):
+    """Name the shapes that Blender has no form for, and the clouds: those stay in files of their
+    own, which a .blend cannot hold."""
+    from pxr import Usd, UsdGeom
+    left = {}
+    for prim in stage.Traverse():
+        if prim.GetTypeName() in ("NurbsPatch", "TetMesh", "HermiteCurves"):
+            shown = UsdGeom.Imageable(prim)
+            if shown.ComputeVisibility() != "invisible" and shown.ComputePurpose() in (
+                    "default", "render"):
+                left.setdefault(str(prim.GetTypeName()), []).append(prim.GetName())
+    for volume in list(bpy.data.volumes):
+        for owner in [owner for owner in bpy.data.objects if owner.data == volume]:
+            left.setdefault("cloud", []).append(owner.name)
+            bpy.data.objects.remove(owner)
+        bpy.data.volumes.remove(volume)
+    for kind, listed in left.items():
+        report.say("lost", "%s (%s)" % (count(len(listed), "cloud") if kind == "cloud" else
+                                        count(len(listed), "shape") + " of the kind " + kind,
+                                        names(listed)))
 
 
 def usd_flat_views(stage, made, frames):
@@ -1644,11 +1816,12 @@ def usd_skins(stage):
 
 
 def usd_plain_shapes(stage, made, report):
-    """A cube, a ball and the like come without their material or their color: give it back."""
+    """A cube, a ball, a hair and the like come without their material or their color: give it
+    back."""
     from pxr import Usd, UsdGeom, UsdShade
     paints = {}
     for prim in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()):
-        if not prim.IsA(UsdGeom.Gprim) or prim.IsA(UsdGeom.PointBased):
+        if not prim.IsA(UsdGeom.Gprim) or prim.IsA(UsdGeom.Mesh) or prim.IsA(UsdGeom.Points):
             continue
         bound = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
         material = next((block for block in made.get(str(bound.GetPath()), ())
@@ -1656,20 +1829,79 @@ def usd_plain_shapes(stage, made, report):
         color = UsdGeom.PrimvarsAPI(prim).FindPrimvarWithInheritance("displayColor")
         color = color.ComputeFlattened(Usd.TimeCode.EarliestTime()) if color else None
         for owner in made.get(str(prim.GetPath()), ()):
-            if not isinstance(owner, bpy.types.Object) or owner.type != "MESH":
+            if not isinstance(owner, bpy.types.Object) or owner.type not in (
+                    "MESH", "CURVE", "CURVES"):
                 continue
-            if not owner.modifiers:
+            if owner.type == "MESH" and not owner.modifiers:
                 usd_round(prim, owner.data)
             if any(slot.material for slot in owner.material_slots):
                 continue
             if material is None and color:
-                paint = tuple(round(float(part), 4) for part in color[0])
+                paint = tuple(round(float(part), 4) for part in np.mean(color, axis=0))
                 material = paints.get(paint) or new_material("Color of " + prim.GetName())
                 shader_of(material).inputs["Base Color"].default_value = (*paint, 1)
                 paints[paint] = material
                 report.colored += 1
             if material is not None:
                 owner.data.materials.append(material)
+
+
+def usd_ties(stage):
+    """An older file ties a material or a skeleton to a shape without the mark that USD asks for
+    since 2022, and without the mark the tie counts for nothing. So put the mark on."""
+    from pxr import UsdShade, UsdSkel
+    for prim in stage.TraverseAll():
+        if prim.IsInstanceProxy():
+            continue
+        names = prim.GetAuthoredPropertyNames()
+        if any(name.startswith("material:binding") for name in names):
+            UsdShade.MaterialBindingAPI.Apply(prim)
+        if any(name.startswith(("skel:", "primvars:skel:")) for name in names):
+            UsdSkel.BindingAPI.Apply(prim)
+
+
+def usd_loose(stage, frames):
+    """A part can say that it does not follow the group it is in. Maya writes that for a skin that
+    its bones already carry. In Blender it would follow, so work out where it is in its group."""
+    from pxr import Usd, UsdGeom
+
+    def is_loose(prim):
+        return prim.IsA(UsdGeom.Xformable) and UsdGeom.Xformable(prim).GetResetXformStack()
+
+    while True:  # a copy can only be put somewhere by itself when it is no copy any more
+        apart = {str(prim.GetPath()) for prim in stage.GetPrototypes()
+                 if any(map(is_loose, Usd.PrimRange(prim)))}
+        copies = [prim for prim in stage.TraverseAll() if prim.IsInstance() and
+                  str(prim.GetPrototype().GetPath()) in apart] if apart else ()
+        if not copies:
+            break
+        for prim in copies:
+            prim.SetInstanceable(False)
+    loose = [prim for prim in stage.TraverseAll() if is_loose(prim)
+             and not prim.GetParent().IsPseudoRoot()]
+    if not loose:
+        return
+    places = {str(prim.GetPath()): [] for prim in loose}
+    for frame in frames:
+        cache = UsdGeom.XformCache(frame)
+        for prim in loose:
+            group = cache.GetParentToWorldTransform(prim)
+            if abs(group.GetDeterminant()) < 1e-30:  # a group that is folded flat
+                group.SetIdentity()
+            places[str(prim.GetPath())].append(
+                cache.GetLocalToWorldTransform(prim) * group.GetInverse())
+    for prim in loose:
+        part, found = UsdGeom.Xformable(prim), places[str(prim.GetPath())]
+        part.ClearXformOpOrder()
+        for name in prim.GetAuthoredPropertyNames():
+            if name.startswith("xformOp:"):
+                prim.RemoveProperty(name)
+        place = part.AddTransformOp()
+        if all(one == found[0] for one in found):
+            place.Set(found[0])
+        else:
+            for frame, one in zip(frames, found):
+                place.Set(one, frame)
 
 
 def usd_skeletons(stage):
@@ -1684,8 +1916,9 @@ def usd_skeletons(stage):
         if prim.IsInstanceProxy():
             continue
         if prim.IsA(UsdSkel.Skeleton):
-            if UsdGeom.Imageable(prim).GetVisibilityAttr().HasAuthoredValue():
-                UsdGeom.Imageable(prim).GetVisibilityAttr().Clear()
+            for name in ("visibility", "purpose"):  # Houdini calls its skeletons a guide
+                if prim.GetAttribute(name).HasAuthoredValue():
+                    prim.GetAttribute(name).Clear()
             # The movement can hang on a group above the skeleton. Blender only looks at itself.
             source = UsdSkel.BindingAPI(prim).GetInheritedAnimationSource()
             if source and not prim.GetRelationship("skel:animationSource").GetTargets():
@@ -1763,7 +1996,8 @@ SHADER_NAMES = {
                  "reflectionroughnessconstant reflectionroughnesstexture frostingroughness",
     "gloss": "reflectglossiness reflectionglossiness glossiness hilightglossiness",
     "ior": "specularior reflior ior glassior refractior",
-    "opacity": "opacity opacitycolor geometryopacity presence opacityconstant opac cutoutopacity",
+    "opacity": "opacity opacitycolor geometryopacity presence opacityconstant opac cutoutopacity "
+               "alpha",
     "emission": "emissioncolor emissivecolor emitcolor glowcolor selfillumination emissive",
     "emission_weight": "emission emissionweight emissionluminance emissiveintensity emitint "
                        "glowgain",
@@ -1772,6 +2006,10 @@ SHADER_NAMES = {
     "normal": "normal normalcamera normalmap normalmaptexture bumpinput geometrynormal basenormal",
 }
 SHADER_KEYS = {name: key for key, listed in SHADER_NAMES.items() for name in listed.split()}
+SOCKETS = {  # and where they go in Blender
+    "color": "Base Color", "metallic": "Metallic", "roughness": "Roughness", "ior": "IOR",
+    "opacity": "Alpha", "emission": "Emission Color", "coat": "Coat Weight",
+    "coat_roughness": "Coat Roughness", "normal": "Normal"}
 MAKERS = (("arnold", "Arnold"), ("redshift", "Redshift"), ("rs", "Redshift"), ("vray", "V-Ray"),
           ("octane", "Octane"), ("pxr", "RenderMan"), ("ri", "RenderMan"), ("mdl", "MDL"),
           ("karma", "Karma"), ("kma", "Karma"), ("mtlx", "MaterialX"), ("nd_", "MaterialX"),
@@ -1782,7 +2020,7 @@ def usd_materials(stage, report):
     """Give a material that was made for another render program the plain preview form that Blender
     reads: its color, metal, roughness, glass and pictures."""
     from pxr import Sdf, Usd, UsdGeom, UsdShade
-    coordinates, makers, more, patterns = {}, {}, {}, []
+    coordinates, makers, more, woven, patterns = {}, {}, {}, {}, []
     for prim in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()):
         if prim.IsA(UsdGeom.Mesh):
             bound = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
@@ -1799,85 +2037,199 @@ def usd_materials(stage, report):
         surface, maker = usd_surface(material)
         if surface is None or maker is None:
             continue
-        settings = usd_settings(surface)
+        look, settings = usd_look(surface, maker)
         path = prim.GetPath()
         shader = UsdShade.Shader.Define(stage, path.AppendChild("qubera_preview"))
         shader.CreateIdAttr("UsdPreviewSurface")
-
-        def put(name, kind, setting, scale=1.0):
-            """One input of the preview: a value, or a picture."""
-            value, picture = setting
+        for name, (value, picture) in look.items():
+            kind = {"diffuseColor": Sdf.ValueTypeNames.Color3f, "normal":
+                    Sdf.ValueTypeNames.Normal3f, "emissiveColor": Sdf.ValueTypeNames.Color3f}.get(
+                        name, Sdf.ValueTypeNames.Float)
             entry = shader.CreateInput(name, kind)
-            if picture:
-                reader = UsdShade.Shader.Define(stage, path.AppendChild("qubera_uv"))
-                reader.CreateIdAttr("UsdPrimvarReader_float2")
-                reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set(
-                    str(coordinates.get(path, "st")))
-                texture = UsdShade.Shader.Define(stage, path.AppendChild("qubera_" + name))
-                texture.CreateIdAttr("UsdUVTexture")
-                texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(picture)
-                texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
-                    reader.ConnectableAPI(), "result")
-                for side in ("wrapS", "wrapT"):
-                    texture.CreateInput(side, Sdf.ValueTypeNames.Token).Set("repeat")
-                color = kind == Sdf.ValueTypeNames.Color3f
-                texture.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set(
-                    "sRGB" if color and not picture.path.lower().endswith((".exr", ".hdr"))
-                    else "raw")
-                if name == "normal":
-                    texture.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set((2, 2, 2, 1))
-                    texture.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set((-1, -1, -1, 0))
-                entry.ConnectToSource(texture.ConnectableAPI(), "rgb" if kind in (
-                    Sdf.ValueTypeNames.Color3f, Sdf.ValueTypeNames.Normal3f) else "r")
-            elif value is not None:
-                numbers = [float(v) for v in value] if hasattr(value, "__len__") else [float(value)]
-                numbers = [number * scale for number in numbers]
-                if kind == Sdf.ValueTypeNames.Color3f:
-                    entry.Set(tuple((numbers * 3)[:3]))
-                else:
-                    entry.Set(sum(numbers[:3]) / len(numbers[:3]))
-
-        number, color = Sdf.ValueTypeNames.Float, Sdf.ValueTypeNames.Color3f
-        nothing = (None, None)
-
-        def plain(key, otherwise):
-            value = settings.get(key, nothing)[0]
-            if value is None:
-                return otherwise
-            return float(sum(value) / len(value)) if hasattr(value, "__len__") else float(value)
-
-        put("diffuseColor", color, settings.get("color", (GRAY[:3], None)),
-            plain("color_weight", 1.0))
-        put("metallic", number, settings.get("metallic", (0.0, None)))
-        if "gloss" in settings and "roughness" not in settings:
-            put("roughness", number, (1 - plain("gloss", 0.5), None))
-        else:
-            put("roughness", number, settings.get("roughness", (0.5, None)))
-        if "ior" in settings and plain("ior", 1.5) >= 1:
-            put("ior", number, (plain("ior", 1.5), None))
-        if settings.get("normal", nothing)[1]:
-            put("normal", Sdf.ValueTypeNames.Normal3f, settings["normal"])
-        if "opacity" in settings:
-            put("opacity", number, settings["opacity"])
-        if "coat" in settings:
-            put("clearcoat", number, settings["coat"])
-            put("clearcoatRoughness", number, settings.get("coat_roughness", (0.1, None)))
-        glow = plain("emission_weight", 1.0 if "emission_weight" not in SHADER_KEYS else 0.0)
-        if "emission" in settings and glow > 0:
-            put("emissiveColor", color, settings["emission"], min(glow, 100.0))
+            if picture is None:
+                entry.Set(value)
+                continue
+            reader = UsdShade.Shader.Define(stage, path.AppendChild("qubera_uv"))
+            reader.CreateIdAttr("UsdPrimvarReader_float2")
+            reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set(
+                str(coordinates.get(path, "st")))
+            texture = UsdShade.Shader.Define(stage, path.AppendChild("qubera_" + name))
+            texture.CreateIdAttr("UsdUVTexture")
+            texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(picture)
+            texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
+                reader.ConnectableAPI(), "result")
+            for side in ("wrapS", "wrapT"):
+                texture.CreateInput(side, Sdf.ValueTypeNames.Token).Set("repeat")
+            color = kind == Sdf.ValueTypeNames.Color3f
+            texture.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set(
+                "sRGB" if color and not picture.path.lower().endswith((".exr", ".hdr")) else "raw")
+            if name == "normal":
+                texture.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set((2, 2, 2, 1))
+                texture.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set((-1, -1, -1, 0))
+            entry.ConnectToSource(texture.ConnectableAPI(), "rgb" if kind in (
+                Sdf.ValueTypeNames.Color3f, Sdf.ValueTypeNames.Normal3f) else "r")
         material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
         makers.setdefault(maker, []).append(prim.GetName())
         more[str(path)] = usd_more(material, surface, report)
+        if str(surface.GetIdAttr().Get()).startswith("ND_"):
+            settings.pop("pattern", None)
+            if usd_woven(surface):
+                woven[str(path)] = str(surface.GetPath()), usd_woven(surface)
         patterns += [prim.GetName()] if settings.pop("pattern", None) else []
     if patterns:
-        report.say("lost", "the computed pattern of %s" % names(patterns))
+        report.say("lost", "the computed pattern of %s, with its middle color in its place"
+                   % names(patterns))
     if report.raised:
         report.say("lost", "the displacement of %s" % names(report.raised))
     for maker, listed in makers.items():
-        report.say("notes", "%s made for %s (%s): color, metal, roughness, glass and textures came "
-                   "along" % (count(len(listed), "material") + (" was" if len(listed) == 1 else
-                                                                " were"), maker, names(listed)))
-    return more
+        report.say("notes", "%s made for %s (%s): color, metal, roughness, glass%s came along" % (
+            count(len(listed), "material") + (" was" if len(listed) == 1 else " were"), maker,
+            names(listed), ", textures and patterns" if maker == "MaterialX" else " and textures"))
+    return more, woven
+
+
+def usd_look(surface, maker):
+    """({setting of the plain preview form: (value, picture)}, what the shader says) for a shader
+    of any render program."""
+    settings, found = usd_settings(surface), {}
+
+    def plain(key, otherwise):
+        value = settings.get(key, (None, None))[0]
+        if value is None:
+            return otherwise
+        return float(sum(value) / len(value)) if hasattr(value, "__len__") else float(value)
+
+    def put(name, setting, scale=1.0):
+        value, picture = setting
+        if picture:
+            found[name] = None, picture
+        elif value is not None:
+            numbers = [float(v) * scale for v in (value if hasattr(value, "__len__") else [value])]
+            found[name] = (tuple((numbers * 3)[:3]) if name.endswith("Color") else
+                           sum(numbers[:3]) / len(numbers[:3])), None
+
+    look, through = settings.get("color", (GRAY[:3], None)), usd_glass(surface)
+    if through and not look[1]:  # glass has a color of its own
+        much, tint = through
+        look = [a * (1 - much) + b * much for a, b in zip(look[0], tint)], None
+    put("diffuseColor", look, plain("color_weight", 1.0) if not through else 1.0)
+    put("metallic", settings.get("metallic", (0.0, None)))
+    if "gloss" in settings and "roughness" not in settings:
+        put("roughness", (1 - plain("gloss", 0.5), None))
+    else:
+        put("roughness", settings.get("roughness", (0.5, None)))
+    if "ior" in settings and plain("ior", 1.5) >= 1:
+        put("ior", (plain("ior", 1.5), None))
+    if settings.get("normal", (None, None))[1]:
+        put("normal", settings["normal"])
+    if "opacity" in settings:
+        put("opacity", settings["opacity"])
+    if "coat" in settings:
+        put("clearcoat", settings["coat"])
+        put("clearcoatRoughness", settings.get("coat_roughness", (0.1, None)))
+    glow = plain("emission_weight", 0.0 if maker == "Redshift" else 1.0)
+    if "emission" in settings and glow > 0:
+        put("emissiveColor", settings["emission"], min(glow, 100.0))
+    return found, settings
+
+
+# The settings of the plain preview form, by the name that Blender has for them.
+PREVIEW = {
+    "diffuseColor": "Base Color", "metallic": "Metallic", "roughness": "Roughness", "ior": "IOR",
+    "opacity": "Alpha", "clearcoat": "Coat Weight", "clearcoatRoughness": "Coat Roughness",
+    "emissiveColor": "Emission Color"}
+
+
+def usd_fades(stage, frames, report):
+    """Settings of a material that change during the film. Blender reads them once, so the file
+    gets the first of them. Returns ({setting in the file: its values}, {material: {setting in
+    Blender: its values}}, {material: [how its texture shifts]})."""
+    from pxr import Sdf, UsdShade
+    moving, owners, shifts = {}, {}, {}
+    for prim in stage.TraverseAll():
+        if prim.IsInstanceProxy() or not (
+                prim.IsA(UsdShade.Shader) or prim.IsA(UsdShade.NodeGraph)):
+            continue
+        above = prim
+        while above and not above.IsA(UsdShade.Material):
+            above = above.GetParent()
+        fades = {}
+        for entry in UsdShade.ConnectableAPI(prim).GetInputs():
+            setting = entry.GetAttr()
+            if setting.GetNumTimeSamples() < 2:
+                continue
+            values = [setting.Get(frame) for frame in frames]
+            setting.Clear()
+            setting.Set(values[0])
+            if not above or all(value == values[0] for value in values):
+                continue
+            if isinstance(values[0], Sdf.AssetPath):
+                report.say("lost", "the texture of %s that changes during the film, with the first "
+                           "one in its place" % short(above.GetName()))
+                continue
+            moving[str(setting.GetPath())] = values
+            fades[entry.GetBaseName()] = values
+            owners.setdefault(str(above.GetPath()), []).append((setting, values))
+        if fades and UsdShade.Shader(prim).GetIdAttr().Get() == "UsdTransform2d":
+            first = {name: UsdShade.Shader(prim).GetInput(name) for name in (
+                "translation", "rotation", "scale")}
+            shifts.setdefault(str(above.GetPath()), []).append((
+                {name: entry.Get() for name, entry in first.items() if entry}, fades))
+    looks = {}
+    for place, settings in owners.items():
+        material, states = UsdShade.Material(stage.GetPrimAtPath(place)), []
+        for number in range(len(frames)):
+            for setting, values in settings:
+                setting.Set(values[number])
+            surface, maker = usd_surface(material)
+            if surface is None:
+                break
+            look = {PREVIEW[name]: value for name, (value, picture) in usd_look(
+                surface, maker)[0].items() if name in PREVIEW and picture is None}
+            look.update((name, value) for name, (value, picture) in usd_more(
+                material, surface).items() if picture is None)
+            states.append(look)
+        for setting, values in settings:
+            setting.Set(values[0])
+        for name in set.intersection(*map(set, states)) if states else ():
+            values = [state[name] for state in states]
+            if any(value != values[0] for value in values):
+                looks.setdefault(place, {})[name] = values
+    return moving, looks, shifts
+
+
+def fade(made, looks, shifts, frames):
+    """Let the settings of a material change as they do in the file."""
+    for place in {**looks, **shifts}:
+        for material in made.get(place, ()):
+            shader = shader_of(material) if isinstance(material, bpy.types.Material) else None
+            if shader is None:
+                continue
+            tree = material.node_tree
+            for name, values in looks.get(place, {}).items():
+                entry = shader.inputs.get(name)
+                if entry is None or entry.is_linked:
+                    continue
+                if name == "Emission Color" and not shader.inputs["Emission Strength"].is_linked:
+                    shader.inputs["Emission Strength"].default_value = 1.0
+                animate(tree, None, frames, [[*value, 1.0] if hasattr(value, "__len__") else value
+                                             for value in values], entry=entry)
+            spots = [node for node in tree.nodes if node.bl_idname == "ShaderNodeMapping"]
+            for first, fades in shifts.get(place, ()):
+                node = next((node for node in spots if all(
+                    abs(a - b) < 1e-4 for a, b in zip(node.inputs["Location"].default_value,
+                                                      first.get("translation") or (0, 0)))),
+                            None)
+                if node is None:
+                    continue
+                spots.remove(node)
+                for name, values in fades.items():
+                    if name == "rotation":
+                        values = [(0, 0, math.radians(value)) for value in values]
+                    else:
+                        values = [(*value, 0 if name == "translation" else 1) for value in values]
+                    animate(tree, None, frames, values, entry=node.inputs[
+                        {"translation": "Location", "rotation": "Rotation"}.get(name, "Scale")])
 
 
 # Settings of the Principled BSDF that the plain preview form does not have.
@@ -1892,28 +2244,41 @@ MORE = {
 }
 
 
-def usd_more(material, shader, report):
+def usd_glass(shader):
+    """(how much light goes through, the color it gets) of a shader that mixes glass with its own
+    color, or None."""
+    found = {simple(entry.GetBaseName()): entry for entry in shader.GetInputs()}
+    for much, tint in (("transmission", "transmissioncolor"), ("refrweight", "refrcolor"),
+                       ("transmissionweight", "transmissioncolor")):
+        value = usd_value(found[much])[0] if much in found else None
+        if isinstance(value, (int, float)) and value > 0:
+            color = usd_value(found[tint])[0] if tint in found else None
+            return min(1.0, value), tuple(color) if hasattr(color, "__len__") else (1.0, 1.0, 1.0)
+    return None
+
+
+def usd_more(material, shader, report=None):
     """What else the shader sets, by the name that Blender has for it: (value, picture)."""
-    found = {}
+    found, shine = {}, {}
     for entry in shader.GetInputs():
-        name = re.sub(r"[^a-z0-9]", "", entry.GetBaseName().lower())
+        name = simple(entry.GetBaseName())
         value, picture = usd_value(entry)
         if name in MORE and (picture or isinstance(value, (int, float))):
             found[MORE[name]] = value, picture
-    if any(output.GetBaseName().split(":")[-1] == "displacement" and output.HasConnectedSource()
-           for output in material.GetOutputs()):
+        elif name in ("specular", "specularweight") and isinstance(value, (int, float)) and (
+                0 <= value < 1 and "disney" not in str(shader.GetIdAttr().Get())):
+            shine["Specular IOR Level"] = value / 2, None
+    if report and any(output.GetBaseName().split(":")[-1] == "displacement"
+                      and output.HasConnectedSource() for output in material.GetOutputs()):
         report.raised.append(material.GetPrim().GetName())
     weights = [name for name, (value, picture) in found.items()
                if name.endswith(("Weight", "Thickness", "tropic")) and (picture or value > 0.001)]
-    if not weights:
-        return {}
-    return {name: setting for name, setting in found.items() if name in weights or any(
-        name.split()[0] == weight.split()[0] for weight in weights)}
+    return dict(shine, **{name: setting for name, setting in found.items() if any(
+        name.split()[0] == weight.split()[0] for weight in weights)})
 
 
 def add_more(stage, made, more, work):
     """Give the materials in Blender the settings that the preview form does not have."""
-    from pxr import Ar
     for place, settings in more.items():
         for material in made.get(place, ()):
             shader = shader_of(material) if isinstance(material, bpy.types.Material) else None
@@ -1923,19 +2288,12 @@ def add_more(stage, made, more, work):
                 if not picture:
                     shader.inputs[name].default_value = value
                     continue
-                path = picture.path
-                if Ar.IsPackageRelativePath(path):
-                    asset = Ar.GetResolver().OpenAsset(Ar.ResolvedPath(path))
-                    path = os.path.join(work, "%d-%s" % (len(os.listdir(work)), os.path.basename(
-                        Ar.SplitPackageRelativePathInner(path)[1])))
-                    if asset:
-                        with open(path, "wb") as out:
-                            out.write(bytes(asset.GetBuffer()))
-                if not os.path.isfile(path):
+                image = load_texture(picture.path, work)
+                if image is None:
                     continue
                 tree = material.node_tree
                 node = tree.nodes.new("ShaderNodeTexImage")
-                node.image = bpy.data.images.load(path, check_existing=True)
+                node.image = image
                 node.image.colorspace_settings.name = "Non-Color"
                 node.location = (-600, -300 - 280 * len(tree.nodes))
                 tree.links.new(node.outputs["Color"], shader.inputs[name])
@@ -1950,7 +2308,13 @@ def usd_surface(material):
     """The shader behind a material, and the render program that it was made for. The maker is
     None when Blender can read the material itself."""
     from pxr import UsdShade
-    found = []
+
+    def says(shader):
+        """How many settings come from a texture or a pattern."""
+        return sum(1 for entry in shader.GetInputs() if entry.HasConnectedSource()
+                   and simple(entry.GetBaseName()) in SHADER_KEYS)
+
+    found, preview = [], None
     for output in material.GetSurfaceOutputs() + [
             o for o in material.GetOutputs() if o.GetBaseName() in ("mtl", "bxdf", "surface")]:
         for source in output.GetConnectedSources()[0]:
@@ -1961,12 +2325,21 @@ def usd_surface(material):
             name = str(shader.GetIdAttr().Get() or "") or str(
                 shader.GetSourceAssetSubIdentifier("mdl") or "mdl")
             if name == "UsdPreviewSurface":
-                return shader, None
+                preview = shader
+                continue
             where = (output.GetFullName() + " " + name).lower().replace(":", " ").split()
             maker = next((known for mark, known in MAKERS
                           for part in where if part.startswith(mark)), "another program")
             found.append((shader, maker))
+    if preview:  # Houdini writes one that leaves out the patterns
+        found.sort(key=lambda one: one[1] != "MaterialX")
+        if not found or found[0][1] != "MaterialX" or says(found[0][0]) <= says(preview):
+            return preview, None
     return found[0] if found else (None, None)
+
+
+def simple(name):
+    return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
 def usd_settings(shader):
@@ -1974,7 +2347,7 @@ def usd_settings(shader):
     is computed from something else than a picture."""
     settings = {}
     for entry in shader.GetInputs():
-        key = SHADER_KEYS.get(re.sub(r"[^a-z0-9]", "", entry.GetBaseName().lower()))
+        key = SHADER_KEYS.get(simple(entry.GetBaseName()))
         value, picture = usd_value(entry) if key else (None, None)
         if key and picture is None and not (value is not None and is_plain(entry)):
             settings["pattern"] = True
@@ -1986,7 +2359,39 @@ def usd_settings(shader):
         old = settings.get(key)
         if old is None or picture and not old[1]:
             settings[key] = (value, picture)
+    kind, library = str(shader.GetIdAttr().Get()), mtlx_library()
+    definition = library.getNodeDef({
+        "arnold:standard_surface": "ND_standard_surface_surfaceshader",
+        "arnold:openpbr_surface": "ND_open_pbr_surface_surfaceshader"}.get(
+            kind, kind)) if library else None
+    for entry in definition.getActiveInputs() if definition else ():  # what the file leaves out
+        key = SHADER_KEYS.get(simple(entry.getName()))
+        if key and key not in settings and entry.getValue() is not None:
+            settings[key] = as_number(entry.getValue()), None
+    if "unlit" in kind:
+        settings["color"] = (0.0, 0.0, 0.0), None
     return settings
+
+
+def usd_woven(surface):
+    """The settings of a MaterialX surface that come from a pattern: (setting, its weight, where
+    it goes in Blender)."""
+    entries = {}
+    for entry in surface.GetInputs():
+        name = simple(entry.GetBaseName())
+        entries.setdefault(SHADER_KEYS.get(name) or MORE.get(name), entry)
+    found = []
+    for key, entry in entries.items():
+        socket, weight = SOCKETS.get(key, key), entries.get("%s_weight" % key)
+        if socket is None or key.endswith("_weight"):
+            continue
+        much = usd_value(weight)[0] if weight else None
+        if key == "emission" and is_direct(weight) and not much:
+            continue
+        if not is_direct(entry) or not is_direct(weight) or (
+                key == "color" and much not in (None, 1) and usd_value(entry)[1]):
+            found.append((entry.GetBaseName(), weight.GetBaseName() if weight else None, socket))
+    return found
 
 
 def is_plain(entry, depth=0):
@@ -2057,6 +2462,524 @@ def usd_value(entry, depth=0):
             value = next((found for found in known if hasattr(found, "__len__")),
                          known[0] if known else None)
     return value, None
+
+
+# Patterns of MaterialX ---------------------------------------------------------------------
+
+STEPS = {  # what Blender calls the steps of MaterialX that work on numbers
+    "add": "ADD", "subtract": "SUBTRACT", "multiply": "MULTIPLY", "divide": "DIVIDE",
+    "modulo": "FLOORED_MODULO", "power": "POWER", "safepower": "POWER", "min": "MINIMUM",
+    "max": "MAXIMUM", "absval": "ABSOLUTE", "sign": "SIGN", "floor": "FLOOR", "ceil": "CEIL",
+    "round": "ROUND", "fract": "FRACT", "sin": "SINE", "cos": "COSINE", "tan": "TANGENT",
+    "asin": "ARCSINE", "acos": "ARCCOSINE", "atan2": "ARCTAN2", "sqrt": "SQRT",
+    "exp": "EXPONENT", "ln": "LOGARITHM"}
+WIDE_STEPS = {"ADD", "SUBTRACT", "MULTIPLY", "DIVIDE", "MINIMUM", "MAXIMUM", "ABSOLUTE", "FLOOR",
+              "CEIL", "SINE", "COSINE", "TANGENT"}  # these also take a color or a place at once
+MIXES = {"screen": "SCREEN", "overlay": "OVERLAY", "difference": "DIFFERENCE"}
+KIND = re.compile(r"(?:_(?:float|integer|boolean|string|filename|color[34]|vector[234]|matrix\d\d)"
+                  r"(?:[A-Z]+)?)+(?:_\d+)?$")
+LETTERS = {"r": 0, "x": 0, "g": 1, "y": 1, "b": 2, "z": 2}
+
+
+def mtlx_library(kept=[]):
+    """What MaterialX says about its own steps. It comes with Blender."""
+    if not kept:
+        try:
+            import MaterialX
+            kept.append(MaterialX.createDocument())
+            MaterialX.loadLibraries(["libraries/stdlib", "libraries/pbrlib", "libraries/bxdf"],
+                                    MaterialX.getDefaultDataSearchPath(), kept[0])
+        except Exception:  # then the steps that are known here have to do
+            kept[:] = [None]
+    return kept[0]
+
+
+def as_number(value):
+    """A number, a row of numbers, a text or the path of a file, from USD or MaterialX."""
+    if isinstance(value, (bool, int, float)):
+        return float(value)
+    if hasattr(value, "asTuple"):
+        value = value.asTuple()
+    if hasattr(value, "__len__") and not isinstance(value, str) and len(value) <= 4:
+        return tuple(float(part) for part in value)
+    return value
+
+
+def is_socket(value):
+    return isinstance(value, bpy.types.NodeSocket)
+
+
+class Pattern:
+    """Makes the pattern of a MaterialX material with nodes of Blender. A step that Blender does
+    not have is made from smaller steps, which the library of MaterialX tells."""
+
+    def __init__(self, material, report, work, frames, size, moving):
+        self.tree, self.name, self.moving = material.node_tree, material.name, moving
+        self.report, self.work, self.frames, self.size = report, work, frames, size
+        self.made, self.unknown, self.first = {}, [], set(self.tree.nodes)
+
+    # Reading what the file says
+
+    def read(self, entry):
+        """What comes into a setting: a value that stays the same, or a socket."""
+        from pxr import UsdShade
+        sources = entry.GetConnectedSources()[0] if entry else ()
+        if not sources:
+            if entry and str(entry.GetAttr().GetPath()) in self.moving:
+                return self.moves(str(entry.GetAttr().GetPath()))
+            return as_number(entry.Get()) if hasattr(entry, "Get") else None
+        source, name = sources[0].source, sources[0].sourceName
+        if sources[0].sourceType == UsdShade.AttributeType.Input:
+            return self.read(source.GetInput(name))
+        if source.GetPrim().IsA(UsdShade.NodeGraph):
+            return self.read(source.GetOutput(name))
+        shader = UsdShade.Shader(source.GetPrim())
+
+        def given(setting):
+            found = shader.GetInput(setting)
+            return self.read(found) if found else None
+
+        def space(setting):
+            found = shader.GetInput(setting)
+            return str(found.GetAttr().GetColorSpace() or "") if found else ""
+
+        return self.step(str(shader.GetPath()), str(shader.GetIdAttr().Get()), given, name, space)
+
+    def moves(self, place):
+        """A value that changes during the film."""
+        if place not in self.made:
+            values = [as_number(value) for value in self.moving[place]]
+            wide = hasattr(values[0], "__len__")
+            node = self.tree.nodes.new("ShaderNodeCombineXYZ" if wide else "ShaderNodeValue")
+            for number, entry in enumerate(node.inputs if wide else node.outputs):
+                animate(self.tree, None, self.frames, [
+                    (*value, 0.0, 0.0)[number] if wide else value for value in values], entry=entry)
+            self.made[place] = node.outputs[0]
+        return self.made[place]
+
+    def inside(self, key, graph, name, given, output):
+        """The same for a step of the library, which is made of other steps."""
+        node = graph.getNode(name)
+
+        def find(setting):
+            entry = node.getInput(setting)
+            if entry is None:
+                return None
+            if entry.getInterfaceName():
+                return given(entry.getInterfaceName())
+            if entry.getNodeName():
+                return self.inside(key, graph, entry.getNodeName(), given, entry.getOutputString())
+            return as_number(entry.getValue())
+
+        definition = node.getNodeDef()
+        kind = definition.getName() if definition else "ND_" + node.getCategory()
+        return self.step(key + "/" + name, kind, find, output)
+
+    def step(self, key, kind, given, output, space=lambda setting: ""):
+        if key not in self.made:
+            if len(self.made) > 3000:
+                raise ValueError("a pattern of more than 3000 steps")
+            self.made[key] = None  # when it leads back to itself
+            self.made[key] = self.make(key, kind, given, space)
+        found = self.made[key]
+        if isinstance(found, dict):
+            return found.get(output, next(iter(found.values())))
+        return found
+
+    def place(self, name):
+        """The place on a shape that a step starts from."""
+        if name not in self.made:
+            kind, output = {
+                "UV0": ("ShaderNodeUVMap", "UV"), "Pobject": ("ShaderNodeTexCoord", "Object"),
+                "Nobject": ("ShaderNodeTexCoord", "Normal"),
+                "Pworld": ("ShaderNodeNewGeometry", "Position"),
+                "Nworld": ("ShaderNodeNewGeometry", "Normal"),
+                "Tworld": ("ShaderNodeNewGeometry", "Tangent")}.get(name, ("ShaderNodeUVMap", "UV"))
+            self.made[name] = self.tree.nodes.new(kind).outputs[output]
+        return self.made[name]
+
+    # Making nodes
+
+    def feed(self, socket, value):
+        if is_socket(value):
+            self.tree.links.new(value, socket)
+        elif value is not None and not isinstance(value, str):
+            wide = hasattr(socket.default_value, "__len__")
+            numbers = list(value) if hasattr(value, "__len__") else [value] * 3
+            if wide:
+                size = len(socket.default_value)
+                socket.default_value = (numbers + [0.0, 0.0, 1.0][len(numbers) - 1:] + [1.0])[
+                    :size] if len(numbers) < size else numbers[:size]
+                return
+            number = sum(numbers[:3]) / len(numbers[:3])
+            socket.default_value = number
+            if abs(socket.default_value - number) > 1e-4 * max(1, abs(number)):
+                node = self.tree.nodes.new("ShaderNodeValue")  # past what the field takes by hand
+                node.outputs[0].default_value = number
+                self.tree.links.new(node.outputs[0], socket)
+
+    def node(self, kind, inputs, output=0, **settings):
+        node = self.tree.nodes.new(kind)
+        for name, value in settings.items():
+            setattr(node, name, value)
+        for name, value in inputs.items():
+            self.feed(node.inputs[name], value)
+        return node.outputs[output]
+
+    def math(self, how, *values, wide=False):
+        """One step on numbers. With WIDE they are colors or places."""
+        if not wide:
+            if how == "LOGARITHM":
+                values = (values[0], math.e)
+            return self.node("ShaderNodeMath", dict(enumerate(values)), operation=how)
+        if how in WIDE_STEPS:
+            return self.node("ShaderNodeVectorMath", dict(enumerate(values)), operation=how)
+        rows = [self.parts(value) for value in values]
+        return self.join(*(self.math(how, *(row[n] for row in rows)) for n in range(3)))
+
+    def parts(self, value):
+        if is_socket(value):
+            node = self.tree.nodes.new("ShaderNodeSeparateXYZ")
+            self.feed(node.inputs[0], value)
+            return list(node.outputs)
+        return (list(value) + [0.0, 0.0])[:3] if hasattr(value, "__len__") else [value] * 3
+
+    def join(self, *parts):
+        return self.node("ShaderNodeCombineXYZ", dict(enumerate(parts)))
+
+    def mix(self, low, high, share, wide, clamp=False):
+        """From LOW to HIGH. SHARE is a number, or one for each part of a color."""
+        kind = "VECTOR" if wide else "FLOAT"
+        node = self.tree.nodes.new("ShaderNodeMix")
+        node.data_type, node.clamp_factor = kind, clamp
+        apart = wide and (share.type in ("VECTOR", "RGBA") if is_socket(share) else
+                          hasattr(share, "__len__"))
+        if apart:
+            node.factor_mode = "NON_UNIFORM"
+        open_ones = [socket for socket in node.inputs if socket.enabled]
+        for socket, value in zip(open_ones, (share, low, high)):
+            self.feed(socket, value)
+        return next(socket for socket in node.outputs if socket.enabled)
+
+    def make(self, key, kind, given, space):
+        """The nodes for one step, and what comes out of it."""
+        name = KIND.sub("", kind[3:] if kind.startswith("ND_") else kind)
+        types = re.findall(r"float|integer|boolean|string|color[34]|vector[234]", kind)
+        wide = bool(types) and types[-1][:5] in ("color", "vecto")
+        flat = types[:1] == ["vector2"] and name in ("dotproduct", "magnitude", "distance",
+                                                     "normalize", "convert")
+        library = mtlx_library()
+        definition = library.getNodeDef(kind) if library else None
+
+        def value(setting, otherwise=None):
+            found = given(setting)
+            entry = definition.getActiveInput(setting) if found is None and definition else None
+            if entry is not None:
+                found = as_number(entry.getValue()) if entry.getValue() is not None else (
+                    self.place(entry.getDefaultGeomPropString())
+                    if entry.getDefaultGeomPropString() else None)
+            if flat and is_socket(found):  # the third number of a place on a flat map says nothing
+                found = self.math("MULTIPLY", found, (1.0, 1.0, 0.0), wide=True)
+            return otherwise if found is None else found
+
+        if name in STEPS:
+            alone = definition and definition.getActiveInput("in") or given("in") is not None
+            settings = ("in",) if alone else ("iny", "inx") if given("iny") is not None else (
+                "in1", "in2")
+            return self.math(STEPS[name], *(value(setting, 0.0) for setting in settings), wide=wide)
+        if name in ("constant", "dot", "convert", "transformpoint", "transformvector",
+                    "transformnormal", "transformcolor"):
+            return value("value" if name == "constant" else "in")
+        if name == "texcoord":
+            return self.place("UV0")
+        if name in ("position", "normal", "tangent"):
+            world = value("space", "object") == "world"
+            return self.place({"position": "P", "normal": "N", "tangent": "T"}[name] + (
+                "world" if world or name == "tangent" else "object"))
+        if name in ("geompropvalue", "geompropvalueuniform", "geomcolor", "UsdPrimvarReader"):
+            return self.node("ShaderNodeAttribute", {}, 2 if not wide else 0 if "color" in types[-1]
+                             else 1, attribute_name=str(
+                                 value("geomprop") or value("varname") or "displayColor"))
+        if name in ("image", "UsdUVTexture"):
+            return self.texture(value, wide, space, name == "UsdUVTexture")
+        if name in ("mix", "ifgreater", "ifgreatereq", "ifequal"):
+            if name == "mix":
+                return self.mix(value("bg", 0.0), value("fg", 0.0), value("mix", 0.0), wide)
+            both = value("value1", 0.0), value("value2", 0.0)
+            share = self.math("GREATER_THAN", *both) if name == "ifgreater" else (
+                self.math("SUBTRACT", 1.0, self.math("LESS_THAN", *both)) if name == "ifgreatereq"
+                else self.math("COMPARE", *both, 1e-5))
+            return self.mix(value("in2", 0.0), value("in1", 0.0), share, wide)
+        if name in MIXES:
+            return self.node("ShaderNodeMix", {
+                0: value("mix", 1.0), 6: value("bg", 0.0), 7: value("fg", 0.0)}, 2,
+                             data_type="RGBA", blend_type=MIXES[name], clamp_factor=False)
+        if name in ("burn", "dodge"):
+            above, below = value("fg", 0.0), value("bg", 0.0)
+            rest = self.math("SUBTRACT", 1.0, below if name == "burn" else above, wide=wide)
+            full = self.math("SUBTRACT", 1.0, self.math("DIVIDE", rest, above, wide=wide),
+                             wide=wide) if name == "burn" else self.math(
+                                 "DIVIDE", below, rest, wide=wide)
+            return self.mix(below, full, value("mix", 1.0), wide)
+        if name in ("plus", "minus"):
+            part = self.math("MULTIPLY", value("fg", 0.0), value("mix", 1.0), wide=wide)
+            return self.math("ADD" if name == "plus" else "SUBTRACT", value("bg", 0.0), part,
+                             wide=wide)
+        if name == "invert":
+            return self.math("SUBTRACT", value("amount", 1.0), value("in", 0.0), wide=wide)
+        if name in ("noise2d", "noise3d", "fractal2d", "fractal3d"):  # the same noise as in Blender
+            flat, layers = name.endswith("2d"), value("octaves", 1.0) if "fractal" in name else 1.0
+            found = self.node("ShaderNodeTexNoise", {
+                "Vector": value("texcoord" if flat else "position"), "Scale": 1.0,
+                "Detail": self.math("SUBTRACT", layers, 1.0) if is_socket(layers) else layers - 1,
+                "Roughness": value("diminish", 0.5), "Lacunarity": value("lacunarity", 2.0),
+                "Distortion": 0.0}, 1 if wide else 0,
+                              noise_dimensions="2D" if flat else "3D", normalize=False)
+            found = self.math("MULTIPLY", found, value("amplitude", 1.0), wide=wide)
+            return self.math("ADD", found, value("pivot", 0.0), wide=wide)
+        if name in ("cellnoise2d", "cellnoise3d"):
+            where = self.math("FLOOR", value("position" if name.endswith("3d") else "texcoord"),
+                              wide=True)
+            return self.node("ShaderNodeTexWhiteNoise", {"Vector": where})
+        if name in ("worleynoise2d", "worleynoise3d"):
+            return self.node("ShaderNodeTexVoronoi", {
+                "Vector": value("position" if name.endswith("3d") else "texcoord"), "Scale": 1.0,
+                "Randomness": value("jitter", 1.0)}, voronoi_dimensions=name[-2:].upper())
+        if name in ("ramplr", "ramptb", "splitlr", "splittb"):
+            across = name.endswith("lr")
+            share = self.parts(value("texcoord"))[0 if across else 1]
+            if name.startswith("split"):
+                share = self.math("GREATER_THAN", share, value("center", 0.5))
+            low, high = ("valuel", "valuer") if across else ("valuet", "valueb")
+            return self.mix(value(low, 0.0), value(high, 0.0), share, wide, clamp=True)
+        if name == "remap":
+            low, first = value("inlow", 0.0), value("outlow", 0.0)
+            share = self.math("DIVIDE", *(self.math("SUBTRACT", value(part, other), low, wide=wide)
+                                          for part, other in (("in", 0.0), ("inhigh", 1.0))),
+                              wide=wide)
+            return self.mix(first, value("outhigh", 1.0), share, wide)
+        if name == "clamp":
+            most = self.math("MINIMUM", value("in", 0.0), value("high", 1.0), wide=wide)
+            return self.math("MAXIMUM", most, value("low", 0.0), wide=wide)
+        if name == "smoothstep":
+            rows = [self.parts(value(setting, other)) if wide else [value(setting, other)]
+                    for setting, other in (("in", 0.0), ("low", 0.0), ("high", 1.0))]
+            found = [self.node("ShaderNodeMapRange", {0: part, 1: low, 2: high},
+                               interpolation_type="SMOOTHSTEP") for part, low, high in zip(*rows)]
+            return self.join(*found) if wide else found[0]
+        if name in ("rotate2d", "rotate3d"):
+            return self.node("ShaderNodeVectorRotate", {
+                "Vector": value("in", 0.0), "Axis": value("axis", (0.0, 1.0, 0.0))
+                if name == "rotate3d" else (0.0, 0.0, 1.0),
+                "Angle": self.math("MULTIPLY", value("amount", 0.0), -math.pi / 180)})
+        if name in ("dotproduct", "magnitude", "distance"):
+            both = (value("in1", 0.0), value("in2", 0.0)) if name != "magnitude" else (
+                value("in", 0.0),)
+            how = {"dotproduct": "DOT_PRODUCT", "magnitude": "LENGTH", "distance": "DISTANCE"}[name]
+            return self.node("ShaderNodeVectorMath", dict(enumerate(both)), 1, operation=how)
+        if name in ("crossproduct", "normalize"):
+            both = (value("in1", 0.0), value("in2", 0.0)) if name == "crossproduct" else (
+                value("in", 0.0),)
+            return self.node("ShaderNodeVectorMath", dict(enumerate(both)), operation=(
+                "CROSS_PRODUCT" if name == "crossproduct" else "NORMALIZE"))
+        if name == "luminance":
+            return self.node("ShaderNodeVectorMath", {
+                0: value("in", 0.0), 1: value("lumacoeffs", (0.2722287, 0.6740818, 0.0536895))}, 1,
+                             operation="DOT_PRODUCT")
+        if name in ("rgbtohsv", "hsvtorgb"):
+            apart = self.tree.nodes.new("ShaderNodeSeparateColor" if name == "rgbtohsv" else
+                                        "ShaderNodeSeparateXYZ")
+            whole = self.tree.nodes.new("ShaderNodeCombineXYZ" if name == "rgbtohsv" else
+                                        "ShaderNodeCombineColor")
+            (apart if name == "rgbtohsv" else whole).mode = "HSV"
+            self.feed(apart.inputs[0], value("in", 0.0))
+            for number, part in enumerate(apart.outputs[:3]):
+                around = number == 0 and name == "hsvtorgb"  # the color circle goes on past 1
+                self.feed(whole.inputs[number], self.math("FRACT", part) if around else part)
+            return whole.outputs[0]
+        if re.fullmatch(r"combine[234]", name):
+            if kind.endswith(("CF", "VF")):  # a color with something behind it
+                return value("in1", 0.0)
+            return self.join(*(value("in%d" % n, 0.0) for n in range(1, 1 + min(3, int(name[-1])))))
+        if re.fullmatch(r"separate[234]", name):
+            parts = self.parts(value("in", 0.0)) + [1.0]
+            return {"out" + letter: part for letters in ("rgba", "xyzw")
+                    for letter, part in zip(letters, parts)}
+        if name == "extract":
+            number = value("index", 0.0)
+            return (self.parts(value("in", 0.0)) + [1.0])[
+                int(number) if isinstance(number, float) and 0 <= number < 4 else 0]
+        if name == "swizzle":
+            letters, parts = str(value("channels", "") or "r"), self.parts(value("in", 0.0))
+            found = [parts[LETTERS[letter]] if letter in LETTERS else float(letter != "0")
+                     for letter in letters[:3]]
+            return found[0] if len(found) == 1 else self.join(*found)
+        if name == "heighttonormal":  # a bump is made where it is used
+            return "bump", value("in", 0.0), value("scale", 1.0)
+        if name == "normalmap":
+            found, scale = value("in"), value("scale", 1.0)
+            if isinstance(found, tuple) and found and found[0] == "bump":
+                found, scale = found[1], self.math("MULTIPLY", found[2], scale) if is_socket(
+                    scale) or is_socket(found[2]) else as_one(found[2]) * as_one(scale)
+                return self.node("ShaderNodeBump", {
+                    "Height": found, "Strength": 1.0, "Distance": self.math(
+                        "MULTIPLY", scale, self.size / 16)})
+            return self.node("ShaderNodeNormalMap", {"Color": found, "Strength": scale})
+        if name == "blackbody":
+            return self.node("ShaderNodeBlackbody", {"Temperature": value("temperature", 5000.0)})
+        if name in ("frame", "time"):
+            node = self.tree.nodes.new("ShaderNodeValue")
+            speed = 1.0 if name == "frame" else 1 / rate_of(bpy.context.scene)
+            curve = new_curve(self.tree, 'nodes["%s"].outputs[0].default_value' % node.name, 0)
+            for frame in dict.fromkeys((self.frames[0], self.frames[-1])):
+                curve.keyframe_points.insert(frame, frame * speed).interpolation = "LINEAR"
+            return node.outputs[0]
+        graph = definition.getImplementation() if definition else None
+        if graph is not None and hasattr(graph, "getNode") and graph.getNodes():
+            return {output.getName(): self.inside(key, graph, output.getNodeName(), value,
+                                                  output.getOutputString())
+                    for output in graph.getOutputs() if output.getNodeName()}
+        self.unknown.append(name)
+        return next((found for found in map(value, ("in", "in1", "fg", "bg", "value", "default"))
+                     if found is not None), 0.5)
+
+    def texture(self, value, wide, space, split):
+        """A texture from the file, or the plain color that it has when it is not there."""
+        asset = value("file")
+        path = getattr(asset, "path", asset) or ""
+        image = load_texture(path, self.work) if path else None
+        if image is None:
+            name = self.report.picture_at(self.name) if not path else os.path.basename(path)
+            self.report.picture(name, self.name)
+            plain = value("default")
+            return plain if plain and np.max(plain) > 0 else GRAY[:3] if wide else 0.5
+        said = space("file").lower()
+        if not wide or "raw" in said or "data" in said or value("sourceColorSpace") == "raw":
+            image.colorspace_settings.name = "Non-Color"
+        elif "lin" in said:
+            image.colorspace_settings.name = "Linear Rec.709"
+        elif "srgb" in said:
+            image.colorspace_settings.name = "sRGB"
+        node = self.tree.nodes.new("ShaderNodeTexImage")
+        node.image = image
+        node.extension = {"constant": "CLIP", "clamp": "EXTEND", "mirror": "MIRROR"}.get(
+            value("uaddressmode"), "REPEAT")
+        where = value("texcoord") if not split else value("st")
+        if is_socket(where):
+            self.tree.links.new(where, node.inputs["Vector"])
+        if split:
+            parts = self.parts(node.outputs["Color"])
+            return {"rgb": node.outputs["Color"], "r": parts[0], "g": parts[1], "b": parts[2],
+                    "a": node.outputs["Alpha"]}
+        return node.outputs["Color"] if wide else self.parts(node.outputs["Color"])[0]
+
+    def tidy(self):
+        """Take away nodes that lead nowhere, and put the others in columns."""
+        nodes, links = self.tree.nodes, self.tree.links
+        while True:
+            loose = [node for node in nodes if node.outputs and node.type != "OUTPUT_MATERIAL"
+                     and not any(output.is_linked for output in node.outputs)]
+            if not loose:
+                break
+            for node in loose:
+                nodes.remove(node)
+        above = {}
+        for link in links:
+            above.setdefault(link.to_node, []).append(link.from_node)
+        columns, now = {}, [node for node in nodes if not node.outputs]
+        for column in range(200):
+            for node in now:
+                columns[node] = column
+            now = list(dict.fromkeys(other for node in now for other in above.get(node, ())))
+        heights = {}
+        for node, column in columns.items():
+            node.location = -260 * column, -heights.get(column, 0)
+            heights[column] = heights.get(column, 0) + 200 + 22 * len(node.inputs)
+
+
+def as_one(value):
+    return sum(value) / len(value) if hasattr(value, "__len__") else value
+
+
+def load_texture(path, work):
+    """A picture on the disk or inside a .usdz file, also when it comes in tiles."""
+    from pxr import Ar
+    if Ar.IsPackageRelativePath(path):
+        asset = Ar.GetResolver().OpenAsset(Ar.ResolvedPath(path))
+        path = os.path.join(work, "%d-%s" % (len(os.listdir(work)), os.path.basename(
+            Ar.SplitPackageRelativePathInner(path)[1])))
+        if asset:
+            with open(path, "wb") as out:
+                out.write(bytes(asset.GetBuffer()))
+            image = bpy.data.images.load(path)
+            image.pack()  # this folder goes away
+            return image
+    if "<UDIM>" in path:
+        folder, name = os.path.split(path)
+        shape = re.compile(r"(1\d{3})".join(map(re.escape, name.split("<UDIM>"))))
+        tiles = sorted(int(found[1]) for found in map(shape.fullmatch, os.listdir(folder)) if found)
+        if not tiles:
+            return None
+        image = bpy.data.images.load(path.replace("<UDIM>", str(tiles[0])))
+        image.source, image.filepath = "TILED", path
+        image.tiles[0].number = tiles[0]
+        for number in tiles[1:]:
+            image.tiles.new(number)
+        return image
+    return bpy.data.images.load(path, check_existing=True) if os.path.isfile(path) else None
+
+
+def is_direct(entry, depth=0):
+    """Whether the preview form holds a setting as it is: one value, or one plain texture."""
+    from pxr import UsdShade
+    for found in entry.GetConnectedSources()[0] if entry and depth < 12 else ():
+        source, name = found.source, found.sourceName
+        if found.sourceType == UsdShade.AttributeType.Input:
+            return is_direct(source.GetInput(name), depth + 1)
+        if source.GetPrim().IsA(UsdShade.NodeGraph):
+            return is_direct(source.GetOutput(name), depth + 1)
+        kind = str(UsdShade.Shader(source.GetPrim()).GetIdAttr().Get())
+        if kind.startswith("ND_normalmap"):
+            return source.GetInput("scale").Get() in (None, 1) and is_direct(
+                source.GetInput("in"), depth + 1)
+        if kind.startswith("ND_image_"):
+            where = source.GetInput("texcoord")
+            return not where or all("ND_texcoord" in str(UsdShade.Shader(
+                one.source.GetPrim()).GetIdAttr().Get()) for one in where.GetConnectedSources()[0])
+        return kind.startswith("ND_constant")
+    return True
+
+
+def weave(stage, made, woven, report, work, frames, moving):
+    """Give the materials in Blender the patterns that the preview form does not have."""
+    from pxr import UsdShade
+    for place, (surface, settings) in woven.items():
+        surface = UsdShade.Shader(stage.GetPrimAtPath(surface))
+        for material in made.get(place, ()):
+            shader = shader_of(material) if isinstance(material, bpy.types.Material) else None
+            if shader is None:
+                continue
+            size = max([max(owner.dimensions) for owner in bpy.data.objects if any(
+                slot.material == material for slot in owner.material_slots)] or [1.0])
+            pattern = Pattern(material, report, work, frames, size, moving)
+            try:
+                for setting, weight, socket in settings:
+                    found = pattern.read(surface.GetInput(setting))
+                    much = pattern.read(surface.GetInput(weight)) if weight else None
+                    if socket == "Emission Color":
+                        pattern.feed(shader.inputs["Emission Strength"],
+                                     1.0 if much is None else much)
+                    elif much is not None and much != 1.0:
+                        found = pattern.math("MULTIPLY", found, much, wide=True)
+                    if found is not None and not isinstance(found, str):
+                        pattern.feed(shader.inputs[socket], found)
+                pattern.tidy()
+            except Exception:  # the plain color stays, and the report says so
+                traceback.print_exc()
+                pattern.unknown.append("pattern")
+            if pattern.unknown:
+                report.say("lost", "a part of the pattern of %s, with a plain color in its place"
+                           % short(material.name))
 
 
 def usd_lights(stage, made, frames, report):
@@ -2152,6 +3075,60 @@ def usd_lights(stage, made, frames, report):
             light.color, light.energy = states[0][0], strengths[0]
     if gone:
         report.say("lost", "%s (%s)" % (count(len(gone), "light"), names(gone)))
+
+
+def usd_sky(stage, domes, frames):
+    """How the sky stands and how bright it is on every frame. Blender reads that once, so the file
+    gets the first of them."""
+    from pxr import Gf, UsdGeom
+    if not domes:
+        return None
+    dome, turns, power = domes[0], [], []
+    for frame in frames:
+        place = UsdGeom.Xformable(dome).ComputeLocalToWorldTransform(frame)
+        turns.append(Matrix([row[:3] for row in place][:3]).transposed().normalized())
+        shine = [dome.GetAttribute("inputs:" + name).Get(frame) for name in (
+            "intensity", "exposure")]
+        power.append((1.0 if shine[0] is None else shine[0]) * 2 ** (shine[1] or 0.0))
+    still = all(max(abs(a - b) for one, two in zip(turn, turns[0]) for a, b in zip(one, two)) < 1e-6
+                for turn in turns)
+    if not still:
+        first = UsdGeom.Xformable(dome).ComputeLocalToWorldTransform(frames[0])
+        place = UsdGeom.Xformable(dome)
+        place.ClearXformOpOrder()
+        for name in dome.GetAuthoredPropertyNames():
+            if name.startswith("xformOp:"):
+                dome.RemoveProperty(name)
+        place.AddTransformOp().Set(Gf.Matrix4d(first))
+        place.SetResetXformStack(True)
+    if max(power) > min(power):
+        for name in ("intensity", "exposure"):
+            value = dome.GetAttribute("inputs:" + name).Get(frames[0])
+            if value is not None:
+                dome.GetAttribute("inputs:" + name).Clear()
+                dome.GetAttribute("inputs:" + name).Set(value)
+    return (None if still else turns), (power if max(power) > min(power) and power[0] else None)
+
+
+def turn_sky(scene, stage, turning, frames):
+    """Let the sky turn and fade as it does in the file."""
+    from pxr import UsdGeom
+    tree = scene.world.node_tree if scene.world else None
+    turns, power = turning or (None, None)
+    for node in tree.nodes if tree else ():
+        if node.bl_idname == "ShaderNodeMapping" and turns:
+            side = Matrix(((1, 0, 0), (0, 0, 1), (0, -1, 0))) if (
+                UsdGeom.GetStageUpAxis(stage) == "Y") else Matrix.Identity(3)
+            entry, found = node.inputs["Rotation"], []
+            start = Euler(entry.default_value).to_matrix() @ side.transposed() @ turns[0]
+            for turn in turns:
+                now = start @ turn.transposed() @ side
+                found.append(now.to_euler("XYZ", found[-1]) if found else now.to_euler("XYZ"))
+            animate(tree, None, frames, [list(one) for one in found], entry=entry)
+        elif node.bl_idname == "ShaderNodeBackground" and power:
+            entry = node.inputs["Strength"]
+            first = entry.default_value
+            animate(tree, None, frames, [first * one / power[0] for one in power], entry=entry)
 
 
 def usd_area(kind, value, frame):
@@ -2255,6 +3232,18 @@ def gltf_rate(data):
     return max(rates, key=lambda rate: (rates[rate], -rate)) if rates else 24
 
 
+def first_movement(data, wanted):
+    """Put the animation that was asked for in front, because Blender plays the first one."""
+    listed = data.get("animations") or []
+    for number, animation in enumerate(listed):
+        animation["name"] = str(animation.get("name") or "animation %d" % (number + 1))
+    chosen = [animation for animation in listed if same_name(wanted, animation["name"])]
+    if not chosen:
+        raise no_animation(wanted, [animation["name"] for animation in listed])
+    data["animations"] = chosen[:1] + [other for other in listed if other is not chosen[0]]
+    return True
+
+
 def join_movements(data):
     """Some programs give every thing a movement of its own, and those belong together. Two that
     move the same thing are a choice: then the first counts. Returns whether some were joined."""
@@ -2334,6 +3323,29 @@ def mend_gltf(path, work):
     return copy
 
 
+def gltf_hidden(data, report):
+    """Take out what the file hides, which Blender shows. Returns whether there was any."""
+    nodes, mark = data.get("nodes") or (), "KHR_node_visibility"
+    shows = {channel["target"]["extensions"]["KHR_animation_pointer"]["pointer"]
+             for animation in data.get("animations") or () for channel in animation["channels"]
+             if channel["target"].get("path") == "pointer"}
+    if any(mark in pointer for pointer in shows):
+        report.say("lost", "the moments when parts come and go, with all of them in view")
+    hidden = [number for number, node in enumerate(nodes) if (node.get("extensions") or {}).get(
+        mark, {}).get("visible") is False and "/nodes/%d/extensions/%s/visible" % (
+            number, mark) not in shows]
+    seen = set()
+    while hidden:
+        number = hidden.pop()
+        if number not in seen:
+            seen.add(number)
+            hidden += nodes[number].get("children") or ()
+            for part in ("mesh", "skin", "camera"):
+                nodes[number].pop(part, None)
+            (nodes[number].get("extensions") or {}).pop("KHR_lights_punctual", None)
+    return bool(seen)
+
+
 def import_gltf(path, folder, work, report, scene):
     data, rest = read_gltf(path)
     program, version = program_in(str(data["asset"].get("generator", "")))
@@ -2341,8 +3353,10 @@ def import_gltf(path, folder, work, report, scene):
         program = "Cinema 4D"
     report.facts.update(program=program, program_version=version, up="Y", meters_per_unit=1.0)
     try:
-        changed = join_movements(data)
-    except (KeyError, TypeError, AttributeError):
+        changed = bool(report.wanted) and first_movement(data, report.wanted)
+        changed = join_movements(data) or changed
+        changed = gltf_hidden(data, report) or changed
+    except (KeyError, IndexError, TypeError, AttributeError):
         raise Refuse("the glTF file is damaged, so export it again")
     for part, kind in (("buffers", "buffer"), ("images", "image")):
         for number, item in enumerate(data.get(part, ())):
@@ -2354,8 +3368,9 @@ def import_gltf(path, folder, work, report, scene):
             plain = re.split(r"[\\/]", name)[-1]
             report.file(kind, found or plain, bool(found))
             if not found and kind == "buffer":
-                raise Refuse("put %s and this glTF file together in one .zip, or save the scene as "
-                             ".glb" % short(plain))
+                raise Refuse("put %s %s, or save the scene as .glb" % (
+                    short(plain), "beside this file" if folder.open else
+                    "and this glTF file together in one .zip"))
             item["uri"] = urllib.parse.quote(found) if found else "missing/%d.png" % number
             if not found:
                 item.setdefault("name", plain)
@@ -2401,6 +3416,13 @@ def import_gltf(path, folder, work, report, scene):
                     shader.inputs["Metallic"].default_value == 1
                     and shader.inputs["Roughness"].default_value == 1):
                 shader.inputs["Metallic"].default_value = 0  # it was no metal
+    for material in bpy.data.materials:  # a glow that starts from black
+        shader = shader_of(material)
+        glow = shader.inputs["Emission Color"].path_from_id("default_value") if shader else ""
+        if any(curve.data_path == glow for curve in (
+                curves_of(material.node_tree) if shader else ())) and not (
+                    shader.inputs["Emission Strength"].default_value):
+            shader.inputs["Emission Strength"].default_value = 1.0
     for camera in data.get("cameras", ()):
         shape = camera.get("perspective", {}).get("aspectRatio")
         if shape and camera.get("name"):
@@ -2409,7 +3431,7 @@ def import_gltf(path, folder, work, report, scene):
               for n, animation in enumerate(data.get("animations", ()))]
     if len(titles) > 1:
         report.say("notes", "the file has %d animations (%s); this one is %s" % (
-            len(titles), names(titles), titles[0]))
+            len(titles), names(titles, 8), short(titles[0])))
     return None
 
 
@@ -2665,12 +3687,11 @@ class Shape:
     """The form of one object, frame by frame."""
 
     def __init__(self, owner):
-        self.owner, self.keys, self.used, self.frames = owner, [], [], []
+        self.owner, self.keys, self.used, self.frames, self.dress = owner, [], [], [], None
         self.steady = owner.type == "MESH"  # the same points on every frame, in the same faces
         self.size = len(owner.data.vertices) if self.steady else 0
-        self.faces = None
         for modifier in owner.modifiers:
-            if modifier.type != "MESH_SEQUENCE_CACHE":
+            if self.steady and modifier.type != "MESH_SEQUENCE_CACHE":
                 modifier.show_viewport = False  # only for now: keep() turns it on again
 
     def look(self, frame, graph):
@@ -2681,10 +3702,17 @@ class Shape:
         mesh.vertices.foreach_get("co", points)
         corners = np.empty(len(mesh.loops), np.int32)
         mesh.loops.foreach_get("vertex_index", corners)
-        if self.faces is None:
-            self.faces = corners
+        dress = [corners]  # and its colors, and where its textures lie
+        for layer in mesh.attributes:
+            wide, name = {"FLOAT2": (2, "vector"), "FLOAT_COLOR": (4, "color"),
+                          "BYTE_COLOR": (4, "color")}.get(layer.data_type, (0, ""))
+            if wide:
+                dress.append(np.empty(len(layer.data) * wide, np.float32))
+                layer.data.foreach_get(name, dress[-1])
+        self.dress = self.dress or dress
         if (len(points) != self.size * 3 or len(corners) != len(self.owner.data.loops)
-                or not np.array_equal(corners, self.faces)):
+                or len(dress) != len(self.dress)
+                or not all(map(np.array_equal, dress, self.dress))):
             self.steady, self.keys = False, []
             return
         if not self.keys or not np.array_equal(points, self.keys[-1]):
@@ -2742,7 +3770,13 @@ def bake_geometry(owner, frames):
         bake.bake_items.new("GEOMETRY", "Geometry")
     group.links.new(start.outputs[0], bake.inputs[0])
     group.links.new(bake.outputs[0], end.inputs[0])
-    start.location, end.location = (-200, 0), (200, 0)
+    start.location, end.location = (-200, 0), (400, 0)
+    if owner.type != "MESH" and any(slot.material for slot in owner.material_slots):
+        paint = group.nodes.new("GeometryNodeSetMaterial")  # points and hair can forget theirs
+        paint.inputs["Material"].default_value = owner.material_slots[0].material
+        paint.location = (200, 0)
+        group.links.new(bake.outputs[0], paint.inputs["Geometry"])
+        group.links.new(paint.outputs[0], end.inputs[0])
     modifier = owner.modifiers.new("Movement", "NODES")
     modifier.node_group = group
     place = max(n for n, m in enumerate(owner.modifiers) if m.type == "MESH_SEQUENCE_CACHE")
@@ -2774,7 +3808,8 @@ def moving_span():
     """First and last frame with a keyframe on something that the scene uses."""
     first, last = math.inf, -math.inf
     for blocks in (bpy.data.objects, bpy.data.cameras, bpy.data.lights, bpy.data.shape_keys,
-                   bpy.data.materials, bpy.data.node_groups, bpy.data.worlds):
+                   bpy.data.materials, bpy.data.node_groups, bpy.data.worlds,
+                   [tree for _, tree in trees()]):
         for block in blocks:
             for curve in curves_of(block):
                 points = curve.keyframe_points
@@ -2807,13 +3842,77 @@ def shader_of(material):
     return next((node for node in nodes if node.bl_idname == "ShaderNodeBsdfPrincipled"), None)
 
 
-def pack_pictures(folder, report):
+def tiles_used(image):
+    """The numbers of the tiles that the shapes with this picture reach: 1001, 1002 and so on."""
+    holders = {owner for owner, tree in trees() if any(
+        getattr(node, "image", None) == image for node in tree.nodes)}
+    found = set()
+    for mesh in {owner.data for owner in bpy.data.objects if owner.type == "MESH" and any(
+            slot.material in holders for slot in owner.material_slots)}:
+        layer = mesh.uv_layers.active
+        if layer and len(layer.uv):
+            places = np.empty(len(layer.uv) * 2, np.float32)
+            layer.uv.foreach_get("vector", places)
+            corners = np.nan_to_num(places).reshape(-1, len(layer.uv[0].vector))
+            ends = np.array([face.loop_total for face in mesh.polygons]).cumsum()[:-1]
+            middle = np.floor([part.mean(0) for part in np.split(corners, ends)]).astype(int)
+            found |= {1001 + int(u) + 10 * int(v) for u, v in np.unique(middle, axis=0)
+                      if 0 <= u < 10 and 0 <= v < 900}
+    return found
+
+
+def whole_tiles(image, folder, work, report):
+    """A texture can be cut in tiles that lie next to each other. Some files name only the first
+    one. A tile that is not there gets a plain gray one in its place."""
+    path = bpy.path.abspath(image.filepath)
+    name = os.path.basename(path)
+    if image.source == "FILE":
+        found = re.fullmatch(r"(.*[._])1\d{3}(\.\w+)", name)
+        if not found or not folder.holds(path) or not os.path.isfile(path):
+            return
+        name = "<UDIM>".join(found.groups())
+    elif "<UDIM>" not in name:
+        return
+    place, shape = os.path.dirname(path), re.compile(
+        r"(1\d{3})".join(map(re.escape, name.split("<UDIM>"))))
+    here = {int(found[1]): found[0] for found in map(shape.fullmatch, os.listdir(place)) if found}
+    used = tiles_used(image)
+    if image.source == "FILE" and (len(here) < 2 or not used - {1001} or not used & set(here)):
+        return
+    gone = sorted(used - set(here))[:200]
+    if gone:
+        new = tempfile.mkdtemp(prefix="tiles-", dir=work)
+        for tile in here.values():
+            shutil.copyfile(os.path.join(place, tile), os.path.join(new, tile))
+        plain = bpy.data.images.new("plain", 8, 8)
+        plain.pixels = [0.8, 0.8, 0.8, 1.0] * 64
+        plain.file_format = "PNG"
+        for number in gone:
+            plain.filepath_raw = os.path.join(new, name.replace("<UDIM>", str(number)))
+            plain.save()
+        bpy.data.images.remove(plain)
+        place = new
+        report.say("lost", "%s of texture %s, with plain gray in %s place" % (
+            count(len(gone), "tile"), short(name), "its" if len(gone) == 1 else "their"))
+    image.source, image.filepath = "TILED", os.path.join(place, name)
+    numbers = sorted({*here, *gone})
+    image.tiles[0].number = numbers[0]
+    for number in numbers[1:]:
+        if image.tiles.get(number) is None:
+            image.tiles.new(number)
+    image.pack()
+
+
+def pack_pictures(folder, work, report):
     """Put every picture inside the .blend, and take out those that are not there. Blender shows
     a missing picture in bright pink."""
     gone = {}
     for image in list(bpy.data.images):
         if image.source not in ("FILE", "TILED") or image.type in ("RENDER_RESULT", "COMPOSITING"):
             continue
+        inside = image.packed_file is not None or len(image.packed_files) > 0
+        if not inside or image.source == "TILED":
+            whole_tiles(image, folder, work, report)
         inside = image.packed_file is not None or len(image.packed_files) > 0
         path = bpy.path.abspath(image.filepath)
         if not inside:
@@ -2901,7 +4000,7 @@ def plain_materials(scene, report):
             continue
         if colors and len(colors):
             colored += 1
-            name = colors[max(0, colors.render_color_index)].name
+            name = colors[max(0, getattr(colors, "render_color_index", 0))].name
             material = painted.get(name) or new_material("Colors " + name, name)
             painted[name] = material
         else:
@@ -2926,8 +4025,8 @@ def new_material(name, colors=None):
     shader.inputs["Base Color"].default_value = GRAY
     shader.inputs["Roughness"].default_value = 0.45
     if colors:
-        node = material.node_tree.nodes.new("ShaderNodeVertexColor")
-        node.layer_name = colors
+        node = material.node_tree.nodes.new("ShaderNodeAttribute")  # also for hair and points
+        node.attribute_name = colors
         node.location = (-300, 200)
         material.node_tree.links.new(node.outputs["Color"], shader.inputs["Base Color"])
     return material
@@ -3068,9 +4167,11 @@ def together(found, about, start):
         points)
 
 
-def add_camera(scene, moments, frames):
+def add_camera(scene, moments, frames, size=None):
     """A camera that shows the whole model from the front, a little from the side and from above,
-    during the whole film. When the model travels far, the camera travels along."""
+    during the whole film of this SIZE. When the model travels far, the camera travels along."""
+    if size:
+        scene.render.resolution_x, scene.render.resolution_y = size
     about = subject(moments)
     each = [together(moments[0], about, None)]
     each += [together(found, about, each[0]) for found in moments[1:]]
@@ -3147,6 +4248,8 @@ def whole_film(data):
     """Blender knows no film and no lens under 1 mm. With both made larger the view is the same."""
     if data.clip_start <= 0 or data.clip_end <= data.clip_start:  # a file can leave these out
         data.clip_start, data.clip_end = 0.01, 10000
+    if data.sensor_height <= 0 < data.sensor_width:  # Cinema 4D: the film decides
+        data.sensor_height = data.sensor_width * 9 / 16
     parts = {name: [curve for curve in curves_of(data) if curve.data_path == name]
              for name in ("lens", "sensor_width", "sensor_height")}
     least = {}
@@ -3175,6 +4278,10 @@ def choose_camera(scene, wanted, moments, report):
         whole_film(data)
     if wanted:
         chosen = next((c for c in cameras if c.name.lower() == wanted.lower()), None)
+        if chosen is None and wanted.lower() == "new":
+            add_camera(scene, moments, scene["qr_moments"], report.film)
+            report.say("added", "a camera that shows the whole model")
+            return
         if chosen is None:
             raise Refuse("there is no camera called %s; the file has %s" % (
                 short(wanted), names([c.name for c in cameras], 6) or "no camera"), "no_camera")
@@ -3207,7 +4314,7 @@ def choose_camera(scene, wanted, moments, report):
             cameras.index(camera)))
         scene.camera = next((camera for camera in order if shows(camera)), None)
     if scene.camera is None:
-        add_camera(scene, moments, scene["qr_moments"])
+        add_camera(scene, moments, scene["qr_moments"], report.film)
         report.say("added", "a camera that shows the whole model" + (
             "" if not cameras or all(map(is_view, cameras)) else
             ", because the camera in the file looks past it" if len(cameras) == 1 else
@@ -3529,18 +4636,18 @@ def light_level(scene, work, frames, studio=False):
 def turn_lamps(scene, factor):
     """Make every lamp and the room FACTOR times as bright, so that they keep their balance."""
     for light in {owner.data for owner in scene.objects if owner.type == "LIGHT"}:
-        curve = next((c for c in curves_of(light) if c.data_path == "energy"), None)
         light.energy *= factor
-        if curve:
-            values = np.empty(len(curve.keyframe_points) * 2, np.float32)
-            curve.keyframe_points.foreach_get("co", values)
-            values[1::2] *= factor
-            curve.keyframe_points.foreach_set("co", values)
-            curve.update()
-    for node in scene.world.node_tree.nodes if scene.world and scene.world.node_tree else ():
+        for curve in curves_of(light):
+            if curve.data_path == "energy":
+                stretch(curve, values=factor)
+    tree = scene.world.node_tree if scene.world else None
+    for node in tree.nodes if tree else ():
         if node.bl_idname == "ShaderNodeBackground" and not node.inputs["Strength"].is_linked:
             if node.name != "Backdrop":
                 node.inputs["Strength"].default_value *= factor
+                for curve in curves_of(tree):
+                    if curve.data_path == node.inputs["Strength"].path_from_id("default_value"):
+                        stretch(curve, values=factor)
 
 
 def has_metal(scene):
@@ -3568,7 +4675,7 @@ def open_shadows(scene, work, frames, report):
     for node in scene.world.node_tree.nodes:
         if node.name == "Backdrop":
             node.inputs["Color"].default_value = (0, 0, 0, 1)
-    report.say("added", "a soft light room, so that metal has something to mirror" if metal else
+    report.say("added", "a soft light room, so that metal has something to reflect" if metal else
                "a little light from the room, for the dark parts")
 
 
@@ -3642,6 +4749,9 @@ def convert(options, report, work):
     path, folder, kind = find_file(options, work)
     quick = bool(options.get("facts_only"))
     report.facts["format"] = KINDS[kind]
+    report.wanted, report.film = options.get("animation"), options.get("resolution")
+    if report.wanted and KINDS[kind] not in ("FBX", "glTF"):
+        raise no_animation(report.wanted, ())
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.name = "Scene"
@@ -3655,6 +4765,10 @@ def convert(options, report, work):
     if not any(owner.type in SHAPES for owner in scene.objects):
         raise Refuse(NO_SHAPE, "no_shapes")
     free_forms()
+    empty_materials()
+    materials = {slot.material for owner in scene.objects for slot in owner.material_slots
+                 if slot.material}
+    plain_materials(scene, report)  # first, because a form that is stored keeps its material
     span = start_later(span, report)
     bpy.context.view_layer.update()
     if span:
@@ -3665,11 +4779,7 @@ def convert(options, report, work):
         bake_caches(scene, frames if not quick else some_frames(frames, 3), report)
     scene.frame_start, scene.frame_end = film_span(span, report)
     frames = range(scene.frame_start, scene.frame_end + 1)
-    empty_materials()
-    materials = {slot.material for owner in scene.objects for slot in owner.material_slots
-                 if slot.material}
-    plain_materials(scene, report)
-    pack_pictures(folder, report)
+    pack_pictures(folder, work, report)
 
     scene["qr_moments"] = some_frames(frames)
     moments = points_of(scene, scene["qr_moments"])

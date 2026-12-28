@@ -18,12 +18,12 @@ python3 render film teapot.blend --out teapot
 ```console
 $ python3 render film teapot.blend --out teapot
 Scene     teapot.blend, 24 frames of 640 x 360 with 32 samples
-Machine   Apple M5 Max with Blender 5.2.3
-Frames    ━━━━━━━━━━━━━━━━━━━━  24 of 24 in 20s
+Machine   Apple M5 Ultra with Blender 5.2.3
+Frames    ━━━━━━━━━━━━━━━━━━━━  24 of 24
 Film      teapot/film.mp4
 ```
 
-The folder also has every frame as a PNG. After a stop, run the same command again: it keeps the finished frames and renders the rest.
+The folder also has every frame as a PNG. After a stop, run the same command again: it keeps the finished frames and renders the rest. Give every film a folder of its own.
 
 For a Blender scene of your own, choose Cycles as the engine in Render Properties.
 
@@ -41,7 +41,7 @@ python3 render film robot.usd --out robot
 | :-- | :-- |
 | Maya | **File > Export All**, with `USD Export` or `FBX export` as the file type |
 | 3ds Max | **File > Export > Export**, with `USD` or `FBX` as the file type |
-| Houdini | **File > Export > Filmbox (FBX)**, or a USD node in the output network |
+| Houdini | **File > Export > Filmbox FBX**, or a USD node in the output network |
 | Unreal | Open the Level Sequence, and choose **Export** in the General Options of Sequencer |
 
 | File | What comes along |
@@ -78,7 +78,7 @@ teapot.glb
   Ready to render.
 ```
 
-It gives the path of every missing texture, and it names the [render engine](docs/engine-ids.md) of a Blender scene.
+It names every missing texture, and the [render engine](docs/engine-ids.md) of a Blender scene.
 
 <h2></h2>
 
@@ -106,8 +106,10 @@ Film      about 21s for 24 frames
 | `--frames 1-48` | Part of the film, or a few frames: `1,5,10-20`. One frame gives a picture |
 | `--resolution 1080` | `720`, `1080`, `1440` or `2160` for widescreen, or a width and height, like `1080x1920` |
 | `--samples 256` | More samples give a cleaner picture, and take longer |
-| `--camera Side` | Another camera in the scene, by its name |
+| `--camera Side` | Another camera, by its name. `new` shows the whole model in a file from another program |
+| `--animation Walk` | Another animation in an FBX or glTF file, by its name |
 | `--format exr` | `film` saves 16-bit EXR frames for compositing |
+| `--replace` | `film` clears an earlier render out of the folder first |
 
 <h2></h2>
 
@@ -121,7 +123,7 @@ Packed teapot.glb into from-gltf/teapot.blend
   added: soft light from a studio
 ```
 
-Image sequences, movies, volumes and caches stay where they are, and `pack` lists them.
+In a Blender scene, image sequences, movies, volumes and caches stay where they are, and `pack` lists them.
 
 <h2></h2>
 
@@ -137,7 +139,7 @@ With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends w
 
 ### On Qubera
 
-[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It takes one `.blend` file of up to 2 GB, saved with Blender 5.2 or older. `pack` with Blender 5.2 makes that file from every format on this page. `check --qubera` tells you when it is ready to send.
+[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It takes one `.blend` file of up to 2 GB, saved with Blender 5.2 or older. `pack` with Blender 5.2 makes that file from every format on this page. If you also have a newer Blender, add `--blender` and the path of 5.2. `check --qubera` tells you when the file is ready to send.
 
 <h2></h2>
 

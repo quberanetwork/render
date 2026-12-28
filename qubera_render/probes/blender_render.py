@@ -3,7 +3,8 @@
 Options (JSON): file, scene, camera (its name), frames (list), resolution ([w, h] or null),
 percentage, samples, device ("cpu", "gpu" or "auto"), threads (0 = all), format ("PNG" or
 "OPEN_EXR"), out_dir, finished (frames of an earlier run, as in its manifest), and for the manifest:
-fingerprint, tool and source (what is known about a scene from another program).
+fingerprint, tool, scene_file, other_frames (from the same render, that this film leaves out) and
+source (what is known about a scene from another program).
 """
 
 import hashlib
@@ -93,7 +94,8 @@ def main():
     def refuse(error):
         """The frames of an earlier run still count when this one does not start."""
         _blender.write(out, {"error": error, "fingerprint": o.get("fingerprint"),
-                             "frames": o.get("finished", [])})
+                             "scene_file": o.get("scene_file"), "frames": o.get("finished", []),
+                             "other_frames": o.get("other_frames", [])})
 
     if o.get("file") and not _blender.opened_file(o["file"]):
         refuse("Blender could not open the file")
@@ -139,6 +141,7 @@ def main():
         "tool": o.get("tool"),
         "fingerprint": o.get("fingerprint"),
         "blender": bpy.app.version_string,
+        "scene_file": o.get("scene_file"),
         "scene": scene.name,
         "camera": scene.camera.name,
         "engine": engine,
@@ -155,6 +158,8 @@ def main():
         "frames_requested": len(o["frames"]),
         "frames": sorted(finished.values(), key=lambda frame: frame["frame"]),
     }
+    if o.get("other_frames"):
+        manifest["other_frames"] = o["other_frames"]
     if o.get("source"):
         manifest["source"] = o["source"]
     _blender.write(out, manifest)

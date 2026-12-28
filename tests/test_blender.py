@@ -6,7 +6,9 @@ Skipped when Blender is not found (set BLENDER to point at one).
 import hashlib
 import json
 import os
+import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -122,7 +124,7 @@ except apps.AppError:
 
 
 def tool(*args):
-    env = dict(os.environ, BLENDER=BLENDER, PYTHONPATH=ROOT)
+    env = dict(os.environ, BLENDER=BLENDER, PYTHONPATH=ROOT, PYTHONIOENCODING="utf-8")
     proc = subprocess.run([sys.executable, "-m", "qubera_render"] + list(args),
                           capture_output=True, encoding="utf-8", env=env, timeout=600)
     return proc.returncode, proc.stdout, proc.stderr
@@ -229,10 +231,11 @@ class BlenderTest(unittest.TestCase):
                          ["1 file is outside the .blend, so run pack first"] + stays)
         code, stdout, err = tool("pack", self.mixed, "--out", os.path.join(self.dir, "mixed"))
         self.assertEqual(code, 1, err)
-        self.assertEqual(sorted(line.strip() for line in stdout.splitlines()[1:]), [
-            "not packed (image of a linked .blend, found): bark.png",
-            "not packed (image sequence, found): part_0001.png",
-            "not packed (other file, found): lamp.ies", "not packed (volume, found): smoke.vdb"])
+        self.assertEqual(sorted(re.sub(r": .*[/\\]", ": ", line.strip())
+                                for line in stdout.splitlines()[1:]), [
+            "stays outside (image of a linked .blend): bark.png",
+            "stays outside (image sequence): part_0001.png",
+            "stays outside (other file): lamp.ies", "stays outside (volume): smoke.vdb"])
         os.rename(os.path.join(self.dir, "other.blend"), os.path.join(self.dir, "moved.blend"))
         code, review = self.check(os.path.join(self.dir, "mixed", "mixed.blend"))
         self.assertEqual((code, review["problems"], review["problems_for_qubera"]), (0, [], stays))
@@ -311,6 +314,10 @@ class BlenderTest(unittest.TestCase):
                          ["missing.png"])
         code, review = self.check(result["scene_file"])
         self.assertEqual(review["problems"], ["1 file is missing"])
+        code, _, err = tool("pack", self.missing, "--out", out)
+        self.assertEqual(code, 2)
+        self.assertIn("is already there. Choose another folder, or add --replace", err)
+        self.assertEqual(tool("pack", self.missing, "--out", out, "--replace")[0], 1)
 
     def film(self, folder, *options):
         """Render the teapot into FOLDER, small and quick. Returns the manifest and the output."""
@@ -367,8 +374,38 @@ class BlenderTest(unittest.TestCase):
              "--frames", "1-4", "--device", "gpu")
         _, _, stdout = self.film("stopped", "--frames", "1-4")
         self.assertIn("4 frames from the last time", stdout)
-        _, _, stdout = self.film("stopped", "--frames", "1-4", "--samples", "5")
-        self.assertNotIn("from the last time", stdout)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no interrupt for one program")
+    def test_an_interrupt(self):
+        out = os.path.join(self.dir, "interrupted")
+        with subprocess.Popen(
+                [sys.executable, "-m", "qubera_render", "film", self.teapot, "--out", out,
+                 "--resolution", "64x36", "--samples", "4", "--device", "cpu"], encoding="utf-8",
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=dict(os.environ, BLENDER=BLENDER, PYTHONPATH=ROOT)) as film:
+            next(line for line in film.stdout if line.startswith("Frame "))
+            film.send_signal(signal.SIGINT)
+            _, err = film.communicate(timeout=60)
+        self.assertEqual(film.returncode, 130, err)
+        self.assertRegex(err, r"Stopped after \d+ of 24 frames\. Run the same command again")
+
+    def test_another_render_in_the_same_folder(self):
+        out, _, _ = self.film("shared", "--frames", "1-2")
+        _, manifest, _ = self.film("shared", "--frames", "3")
+        self.assertEqual([f["frame"] for f in manifest["other_frames"]], [1, 2])
+        _, manifest, stdout = self.film("shared", "--frames", "1-3")
+        self.assertIn("3 frames from the last time", stdout)
+        self.assertNotIn("other_frames", manifest)
+        smaller = ["film", self.teapot, "--out", out, "--resolution", "32x18", "--samples", "4",
+                   "--device", "cpu", "--frames", "5"]
+        code, _, err = tool(*smaller)
+        self.assertEqual(code, 2)
+        self.assertIn("already has 3 frames of teapot.blend at 64 x 36 with 4 samples, and this "
+                      "render is different", err)
+        self.assertEqual(len(os.listdir(out)), 5)
+        code, _, err = tool(*smaller, "--replace")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(os.listdir(out)), ["frame_0005.png", "manifest.json"])
 
     def test_the_same_frame_twice(self):
         files = []
