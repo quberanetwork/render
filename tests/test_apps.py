@@ -19,7 +19,7 @@ class RunTest(unittest.TestCase):
         self.result = os.path.join(tmp.name, "result.json")
 
     def run_app(self, script, **options):
-        return apps._run(["sh", "-c", script, "app", self.result], self.result, **options)
+        return apps._run_for(self.result, ["sh", "-c", script, "app", self.result], **options)
 
     def manifest(self, done, requested):
         frames = [{"frame": i + 1} for i in range(done)]
@@ -37,7 +37,7 @@ class RunTest(unittest.TestCase):
         for script in ("sleep 60 & wait", "exec sleep 60"):
             with self.subTest(script=script):
                 started = time.monotonic()
-                with self.assertRaisesRegex(apps.AppError, "within 1 seconds"):
+                with self.assertRaisesRegex(apps.AppError, "within 1 second$"):
                     self.run_app(script, timeout=1)
                 self.assertLess(time.monotonic() - started, 10)
 

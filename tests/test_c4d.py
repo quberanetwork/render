@@ -14,7 +14,7 @@ from qubera_render import apps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-GENERATOR = os.path.join(ROOT, "examples", "c4d_scene.py")
+GENERATOR = os.path.join(ROOT, "tests", "c4d_scene.py")
 UNKNOWN_ENGINE = 1999999
 
 try:

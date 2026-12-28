@@ -1,10 +1,12 @@
 """Inside Blender: render frames of a Cycles scene and write a manifest after every frame.
 
 Options (JSON): file, scene, frames (list), resolution ([w, h] or null), percentage, samples,
-device ("cpu", "gpu" or "auto"), threads (0 = all), format ("PNG" or "OPEN_EXR"), out_dir.
+device ("cpu", "gpu" or "auto"), threads (0 = all), format ("PNG" or "OPEN_EXR"), out_dir,
+finished (frames of an earlier run, as in its manifest), fingerprint and tool (for the manifest).
 """
 
 import hashlib
+import json
 import os
 import sys
 import time
@@ -17,21 +19,22 @@ import _blender  # noqa: E402
 GPU_TYPES = ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL")
 
 
+def use_cpu(scene, prefs):
+    scene.cycles.device = "CPU"
+    prefs.refresh_devices()
+    return {"type": "CPU", "names": [d.name for d in prefs.devices if d.type == "CPU"][:1]}
+
+
 def pick_device(scene, wanted):
-    if wanted == "cpu":
-        scene.cycles.device = "CPU"
-        return {"type": "CPU", "names": []}
     prefs = bpy.context.preferences.addons["cycles"].preferences
+    if wanted == "cpu":
+        return use_cpu(scene, prefs)
     for kind in GPU_TYPES:
         try:
             prefs.compute_device_type = kind
         except TypeError:
             continue
-        refresh = getattr(prefs, "refresh_devices", None)
-        if refresh is not None:
-            refresh()
-        else:
-            prefs.get_devices()
+        prefs.refresh_devices()
         devices = [d for d in prefs.devices if d.type == kind]
         if devices:
             for d in prefs.devices:
@@ -40,8 +43,7 @@ def pick_device(scene, wanted):
             return {"type": kind, "names": [d.name for d in devices]}
     if wanted == "gpu":
         raise RuntimeError("no GPU that Cycles can use was found")
-    scene.cycles.device = "CPU"
-    return {"type": "CPU", "names": []}
+    return use_cpu(scene, prefs)
 
 
 def set_format(scene, fmt):
@@ -87,10 +89,10 @@ def main():
     raw = _blender.raw_engines()
     engine, _ = _blender.scene_engine(scene, raw)
     if engine != "CYCLES":
-        _blender.write(out, {"error": "the scene uses %s; this tool renders Cycles only" % engine})
+        _blender.write(out, {"error": "the scene uses %s, and not Cycles" % engine})
         return
     if scene.camera is None:
-        _blender.write(out, {"error": "the scene has no camera"})
+        _blender.write(out, {"error": "the scene has no active camera"})
         return
 
     render = scene.render
@@ -116,7 +118,10 @@ def main():
 
     out_dir = os.path.abspath(o["out_dir"])
     os.makedirs(out_dir, exist_ok=True)
+    finished = {frame["frame"]: frame for frame in o.get("finished", ())}
     manifest = {
+        "tool": o.get("tool"),
+        "fingerprint": o.get("fingerprint"),
         "blender": bpy.app.version_string,
         "scene": scene.name,
         "engine": engine,
@@ -125,13 +130,20 @@ def main():
             render.resolution_x * render.resolution_percentage // 100,
             render.resolution_y * render.resolution_percentage // 100,
         ],
+        "fps": render.fps,
+        "fps_base": render.fps_base,
         "samples": scene.cycles.samples,
         "threads": threads or None,
+        "total_seconds": 0,
         "frames_requested": len(o["frames"]),
-        "frames": [],
+        "frames": sorted(finished.values(), key=lambda frame: frame["frame"]),
     }
+    _blender.write(out, manifest)
+    print("QR-DEVICE " + json.dumps(device), flush=True)
     started = time.perf_counter()
     for frame in o["frames"]:
+        if frame in finished:
+            continue
         scene.frame_set(frame)
         stem = "frame_%04d" % frame
         render.filepath = os.path.join(out_dir, stem)
@@ -153,6 +165,7 @@ def main():
                 "seconds": round(seconds, 3),
             }
         )
+        manifest["frames"].sort(key=lambda frame: frame["frame"])
         manifest["total_seconds"] = round(time.perf_counter() - started, 3)
         _blender.write(out, manifest)
         print("QR-FRAME %d %.3f" % (frame, seconds), flush=True)

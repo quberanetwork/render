@@ -1,6 +1,6 @@
 """Build a small Cinema 4D scene and save it: a textured cube, a camera and a light.
 
-c4dpy examples/c4d_scene.py /absolute/path/OUT.c4d [options]
+c4dpy tests/c4d_scene.py /absolute/path/OUT.c4d [options]
 
 Options:
   --engine NAME_OR_ID  standard, physical, redshift, or a render engine plugin id

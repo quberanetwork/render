@@ -1,4 +1,4 @@
-"""The render engines this tool recognizes, and which of them the Qubera worker renders today.
+"""The render engines this tool recognizes, and the one that Qubera renders with.
 
 A scene names its engine by an id: a string in Blender (`scene.render.engine`) and a plugin
 number in Cinema 4D (`RDATA_RENDERENGINE`). The tables below map those ids to engines;
@@ -8,11 +8,11 @@ its raw value, as an unknown engine.
 
 from dataclasses import dataclass
 
-__all__ = ["Engine", "ENGINES", "BLENDER_IDS", "C4D_IDS", "engine_for", "RENDERS_TODAY",
-           "WORKER_BLENDER"]
+__all__ = ["Engine", "ENGINES", "BLENDER_IDS", "C4D_IDS", "engine_for", "QUBERA_BLENDER"]
 
-# The Blender in the worker image (see the Dockerfile). It renders scenes up to this version.
-WORKER_BLENDER = (5, 2)
+# Qubera renders with this Blender, and it is the one in the Dockerfile. It opens scenes that were
+# saved with this version or an older one.
+QUBERA_BLENDER = (5, 2)
 
 
 @dataclass(frozen=True)
@@ -21,13 +21,6 @@ class Engine:
     name: str
     maker: str
     renders: bool = False
-
-    def verdict(self):
-        if self.renders:
-            return "the Qubera worker renders %s scenes" % self.name
-        if self.key == "unknown":
-            return "the Qubera worker does not know the engine %s" % self.name
-        return "the Qubera worker does not render %s scenes yet" % self.name
 
 
 ENGINES = {
@@ -60,8 +53,6 @@ ENGINES = {
         Engine("3delight", "3Delight", "3Delight"),
     )
 }
-
-RENDERS_TODAY = tuple(e.name for e in ENGINES.values() if e.renders)
 
 # Blender: the value of scene.render.engine as it is saved in the .blend file.
 BLENDER_IDS = {

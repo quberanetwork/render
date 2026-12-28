@@ -10,7 +10,8 @@ import subprocess
 import sys
 import threading
 
-PROBES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "probes")
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROBES = os.path.join(HERE, "probes")
 
 APPS = {".blend": "blender", ".c4d": "c4d"}
 
@@ -77,10 +78,15 @@ def _kill(proc):
         proc.kill()
 
 
-def _run(cmd, result, on_line=None, timeout=None):
-    """Run CMD until it ends and return the JSON it wrote to RESULT."""
-    if os.path.exists(result):
-        os.remove(result)  # the result of an earlier run must not pass for this one
+def write_json(path, data):
+    """Write the whole file or nothing: a computer that stops halfway leaves the old one."""
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(path + ".part", path)
+
+
+def _run(cmd, on_line=None, timeout=None):
+    """Run CMD until it ends. Return its exit code and the last lines it printed."""
     tail = collections.deque(maxlen=20)
     proc = subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -109,9 +115,17 @@ def _run(cmd, result, on_line=None, timeout=None):
             proc.wait()
         proc.stdout.close()
     if late.is_set():
-        raise AppError("the app did not finish within %d seconds" % timeout)
+        raise AppError("the app did not finish within %d second%s"
+                       % (timeout, "" if timeout == 1 else "s"))
+    return code, "\n  ".join(tail)
+
+
+def _run_for(result, cmd, on_line=None, timeout=None):
+    """Run CMD and return the JSON it wrote to RESULT."""
+    if os.path.exists(result):
+        os.remove(result)  # the result of an earlier run must not pass for this one
+    code, output = _run(cmd, on_line, timeout)
     stopped = "the app stopped (exit code %d)" % code
-    output = "\n  ".join(tail)
     if not os.path.isfile(result):
         raise AppError("%s before it wrote a result:\n  %s" % (stopped, output))
     with open(result, encoding="utf-8") as f:
@@ -125,26 +139,41 @@ def _run(cmd, result, on_line=None, timeout=None):
     return data
 
 
-def run_blender(blender, scene, probe, options, result, on_line=None, timeout=None):
-    """Open SCENE in Blender with scripts off and add-ons off, then run PROBE."""
-    scene = os.path.abspath(scene)
-    options = dict(options, file=scene)
-    cmd = [
+def _blender(blender, script, arguments, scene=None):
+    """The command that runs SCRIPT in Blender, with add-ons off and the scripts in a scene off."""
+    return [
         blender,
         "--background",
         "--factory-startup",
         "-noaudio",
         "--disable-autoexec",
         "--python-exit-code", "3",
-        scene,
-        "--python", os.path.join(PROBES, probe),
-        "--", result, json.dumps(options),
+        *([scene] if scene else []),
+        "--python", script,
+        "--", *arguments,
     ]
-    return _run(cmd, result, on_line, timeout)
+
+
+def run_blender(blender, scene, probe, options, result, on_line=None, timeout=None):
+    """Run PROBE in Blender, on SCENE when there is one."""
+    if scene:
+        scene = os.path.abspath(scene)
+        options = dict(options, file=scene)
+    cmd = _blender(blender, os.path.join(PROBES, probe), [result, json.dumps(options)], scene)
+    return _run_for(result, cmd, on_line, timeout)
+
+
+def make_example(blender, path, settings, timeout=None):
+    """Build the example scene and save it as PATH."""
+    path = os.path.abspath(path)
+    code, output = _run(_blender(blender, os.path.join(HERE, "teapot.py"), [path] + settings),
+                        timeout=timeout)
+    if code or not os.path.isfile(path):
+        raise AppError("Blender could not make the scene:\n  " + output)
 
 
 def run_c4d(c4dpy, scene, probe, options, result, timeout=None):
     """Run PROBE in c4dpy on SCENE."""
     options = dict(options, file=os.path.abspath(scene))
     cmd = [c4dpy, os.path.join(PROBES, probe), result, json.dumps(options)]
-    return _run(cmd, result, None, timeout)
+    return _run_for(result, cmd, None, timeout)

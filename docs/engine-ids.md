@@ -1,11 +1,12 @@
-# Engine ids
+# Engine IDs
 
-Where each id in `qubera_render/engines.py` comes from. A scene saves its engine as this id;
-`qubera-render check` reads it from the file, so it also finds engines that are not installed.
+Every scene saves the ID of its render engine. `check` reads that ID from the file, so it also
+recognizes engines that are not on your computer. This page tells where each ID in
+[`engines.py`](../qubera_render/engines.py) comes from.
 
 ## Blender: `scene.render.engine`
 
-| Id | Engine | Source |
+| ID | Engine | Source |
 | --- | --- | --- |
 | `CYCLES` | Cycles | [source](https://github.com/blender/blender/blob/7db875e12134ee749587bbd4d548fbb97c01ade6/intern/cycles/blender/addon/__init__.py) |
 | `BLENDER_EEVEE` | EEVEE | [source](https://github.com/blender/blender/blob/9ab5c215851ae6e8286a298d9038baf6c222dce2/source/blender/draw/engines/eevee/eevee_engine.cc) |
@@ -28,7 +29,7 @@ Where each id in `qubera_render/engines.py` comes from. A scene saves its engine
 
 ## Cinema 4D: `RDATA_RENDERENGINE`
 
-| Id | Engine | Source |
+| ID | Engine | Source |
 | --- | --- | --- |
 | `0` | Cinema 4D Standard | [source](https://developers.maxon.net/forum/post/66478) |
 | `1023342` | Cinema 4D Physical | [source](https://developers.maxon.net/forum/post/66478) |
@@ -45,5 +46,5 @@ Where each id in `qubera_render/engines.py` comes from. A scene saves its engine
 | `1036821` | CentiLeo | [source](https://github.com/DunHouGo/renderEngine/blob/0b7f7cbb43b98b41df21bf71972e6e368d61500c/constants/common_id.py) |
 | `1041226` | 3Delight | [source](https://github.com/FMalmberg/3Delight-for-Cinema-4D/blob/78e7e81044fed4226c3613f46edb1e80c58247d6/3DLfC4D/source/IDs.h) |
 
-The Cinema 4D ids 0, 1023342, 300001061 and 1036219 are also constants of Cinema 4D's own
+The Cinema 4D IDs 0, 1023342, 300001061 and 1036219 are also constants of Cinema 4D's own
 Python module (`c4d.RDATA_RENDERENGINE_*`).

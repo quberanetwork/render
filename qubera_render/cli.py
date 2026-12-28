@@ -1,13 +1,15 @@
-"""qubera-render: check, pack, estimate and render 3D scenes from the command line."""
+"""Check, pack, time and render 3D scenes from the command line."""
 
 import argparse
+import hashlib
 import json
 import os
 import sys
 import tempfile
+import time
 
 from . import __version__, apps
-from .engines import BLENDER_IDS, C4D_IDS, ENGINES, WORKER_BLENDER, engine_for
+from .engines import BLENDER_IDS, C4D_IDS, ENGINES, QUBERA_BLENDER, engine_for
 
 RESOLUTIONS = {
     "720": (1280, 720),
@@ -17,6 +19,7 @@ RESOLUTIONS = {
     "4k": (3840, 2160),
 }
 MAX_FRAMES = 100000
+PROGRAM = "qubera-render"
 
 
 # Parsing ---------------------------------------------------------------------------------
@@ -92,26 +95,29 @@ def active_scene(info):
 
 
 def find_problems(info):
-    """What stands in the way of a render, by kind. The kind "worker" is about the Qubera worker
-    alone: this machine can still render the scene."""
+    """What stands in the way of a render, by kind."""
     scene, problems = active_scene(info), {}
     engine = engine_for(info["app"], scene["engine_id"])
     if not engine.renders:
-        problems["engine"] = engine.verdict()
-    saved = info.get("saved_with") if info["app"] == "blender" else None
+        name = "the unknown engine " + engine.name if engine.key == "unknown" else engine.name
+        problems["engine"] = "the scene uses %s, %s" % (name, {
+            "blender": "so choose Cycles in Render Properties",
+            "c4d": "and Qubera renders Blender scenes with Cycles"}[info["app"]])
     if info.get("too_new"):
         problems["version"] = info["too_new"]
-    elif saved and tuple(int(part) for part in saved.split(".")[:2]) > WORKER_BLENDER:
-        problems["worker"] = "the scene was saved with Blender %s and the Qubera worker has %d.%d" % (
-            (saved,) + WORKER_BLENDER)
     if scene["camera"] is None:
-        problems["camera"] = "the scene has no camera"
+        problems["camera"] = "the scene has no active camera"
     if scene["frames"] < 1:
         problems["frames"] = "the frame range is empty"
     missing = sum(not f["exists"] for f in info["files"])
     if missing:
         problems["files"] = "%d file%s missing" % (missing, "" if missing == 1 else "s")
     return problems
+
+
+def opens_on_qubera(info):
+    saved = info.get("saved_with")
+    return not saved or tuple(int(part) for part in saved.split(".")[:2]) <= QUBERA_BLENDER
 
 
 def review(info):
@@ -123,7 +129,7 @@ def review(info):
         notes.append("the engine could not be read from the file; Blender reports EEVEE when the "
                      "add-on of an engine is missing")
     if scene["output"].get("video"):
-        notes.append("the scene writes a video file; this tool renders image frames")
+        notes.append("the scene writes a video; this tool renders the frames and joins them itself")
     if scene.get("percentage", 100) != 100:
         notes.append("the scene renders at %d%% of its resolution" % scene["percentage"])
     drivers = info.get("scripted_drivers")
@@ -138,11 +144,15 @@ def review(info):
             "plugin %d (%s %s) is not installed on this machine"
             % (plugin["id"], plugin["kind"], plugin["name"])
         )
+    if not opens_on_qubera(info):
+        notes.append("the scene was saved with Blender %s, and Qubera renders with %d.%d" % (
+            (info["saved_with"],) + QUBERA_BLENDER))
     info["review"] = {
         "scene": scene["name"],
         "engine": {"id": scene["engine_id"], "name": engine.name, "maker": engine.maker,
                    "renders": engine.renders},
         "ready": not problems,
+        "ready_for_qubera": not problems and opens_on_qubera(info),
         "problems": problems,
         "notes": notes,
     }
@@ -150,9 +160,8 @@ def review(info):
 
 
 def probe_check(path, args, workdir):
-    app = apps.app_for(path)
     result = os.path.join(workdir, "check.json")
-    if app == "blender":
+    if apps.app_for(path) == "blender":
         info = apps.run_blender(apps.find_blender(args.blender), path, "blender_check.py", {},
                                 result, timeout=args.timeout)
     else:
@@ -312,7 +321,89 @@ def cmd_pack(args):
     return 1 if incomplete else 0
 
 
-# Render and estimate -----------------------------------------------------------------------
+# Estimate and film -------------------------------------------------------------------------
+
+
+GOLD = "\x1b[38;5;179m"
+
+
+def in_color():
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def row(label, text, **options):
+    print("%-10s%s" % (label, text), flush=True, **options)
+
+
+def plural(number, word):
+    return "%d %s%s" % (number, word, "" if number == 1 else "s")
+
+
+def format_duration(seconds):
+    seconds = int(round(seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return "%dh %02dm" % (hours, minutes)
+    if minutes:
+        return "%dm %02ds" % (minutes, secs)
+    return "%ds" % secs
+
+
+class Progress:
+    """Follows a render: one line that fills up in a terminal, one line per frame in a log."""
+
+    WIDTH = 20
+
+    def __init__(self, total, done=0):
+        self.total, self.done, self.before = total, done, done
+        self.started = time.monotonic()
+        self.live = sys.stdout.isatty()
+
+    def __call__(self, line):
+        kind, rest = line.split(" ", 1)
+        if kind == "QR-DEVICE":
+            row("Machine", describe_device(json.loads(rest)))
+            if self.live:
+                self.draw()
+        else:
+            frame, seconds = rest.split()
+            self.done += 1
+            if self.live:
+                self.draw()
+            else:
+                row("Frame", "%s in %.1fs" % (frame, float(seconds)))
+
+    def draw(self):
+        passed, new = time.monotonic() - self.started, self.done - self.before
+        text = "%d of %d" % (self.done, self.total)
+        if self.done == self.total:
+            text += " in " + format_duration(passed)
+        elif new:
+            text += ", about %s to go" % format_duration(passed / new * (self.total - self.done))
+        full = self.WIDTH * self.done // self.total
+        bar = "\u2501" * full + "\u2500" * (self.WIDTH - full)
+        if in_color():
+            bar = GOLD + bar + "\x1b[0m"
+        row("Frames", "%s  %s\x1b[K" % (bar, text), end="\n" if self.done == self.total else "\r")
+
+    def stop(self):
+        """Leave the last line of a render that did not finish in place."""
+        if self.live and self.done < self.total:
+            print()
+
+
+def describe_device(device):
+    names = [name.split(" (")[0] for name in device["names"]]
+    return ", ".join(dict.fromkeys(names)) or ("CPU" if device["type"] == "CPU" else device["type"])
+
+
+def describe_render(path, options, scene):
+    size = options.get("resolution") or [
+        side * scene.get("percentage", 100) // 100 for side in scene["resolution"]]
+    return "%s, %s of %d x %d with %s" % (
+        os.path.basename(path), plural(len(options["frames"]), "frame"), size[0], size[1],
+        plural(options.get("samples") or scene["cycles"]["samples"], "sample"))
 
 
 def render_options(args, scene):
@@ -336,54 +427,95 @@ def ready_for_render(path, args, tmp, allow_missing=False):
     if apps.app_for(path) != "blender":
         raise apps.AppError("rendering and estimates need a Blender scene with Cycles")
     info = probe_check(path, args, tmp)
-    passed = {"worker", "files"} if allow_missing else {"worker"}
-    problems = [text for kind, text in find_problems(info).items() if kind not in passed]
+    problems = [text for kind, text in find_problems(info).items()
+                if not (allow_missing and kind == "files")]
     if problems:
         raise apps.AppError("the scene is not ready: " + "; ".join(problems))
-    return active_scene(info)
+    return info
 
 
-def show_frame(line):
-    _, frame, seconds = line.split()
-    print("  frame %s  %ss" % (frame, seconds), flush=True)
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def cmd_render(args):
+def fingerprint(info, options):
+    """The same for the same scene with the same files and settings, and different otherwise."""
+    parts = [sha256(info["file"]), info["app_version"]]
+    parts += [options.get(key) for key in ("scene", "resolution", "samples", "format")]
+    for file in info["files"]:
+        if os.path.isfile(file["path"]):
+            about = os.stat(file["path"])
+            parts.append([file["path"], about.st_size, about.st_mtime_ns])
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def finished_frames(manifest, mark, wanted):
+    """Frames that an earlier run of the same render already made, if they are still the same."""
+    folder = os.path.dirname(manifest)
+
+    def unchanged(frame):
+        path = os.path.join(folder, frame["file"])
+        return os.path.isfile(path) and sha256(path) == frame["sha256"]
+
+    try:
+        with open(manifest, encoding="utf-8") as f:
+            earlier = json.load(f)
+        if earlier["fingerprint"] != mark:
+            return []
+        return [frame for frame in earlier["frames"] if frame["frame"] in wanted and unchanged(frame)]
+    except (OSError, ValueError, KeyError, TypeError):  # no manifest, or not one of ours
+        return []
+
+
+def cmd_film(args):
     with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp:
-        scene = ready_for_render(args.scene, args, tmp, args.allow_missing)
-        options = render_options(args, scene)
-        out_dir = options["out_dir"] = output_folder(args.out)
-        manifest = os.path.join(out_dir, "manifest.json")
+        info = ready_for_render(args.scene, args, tmp, args.allow_missing)
+        options = render_options(args, active_scene(info))
+        folder = options["out_dir"] = output_folder(args.out)
+        manifest = os.path.join(folder, "manifest.json")
+        mark = fingerprint(info, options)
+        finished = finished_frames(manifest, mark, set(options["frames"]))
+        options.update(finished=finished, fingerprint=mark, tool="qubera-render " + __version__)
+        progress = None
         if not args.json:
-            print("Rendering %d frame%s of %s into %s" % (
-                len(options["frames"]), "" if len(options["frames"]) == 1 else "s",
-                scene["name"], shown_path(out_dir)), flush=True)
-        info = apps.run_blender(apps.find_blender(args.blender), args.scene, "blender_render.py",
-                                options, manifest, on_line=None if args.json else show_frame,
-                                timeout=args.timeout)
-    info["tool"] = "qubera-render %s" % __version__
-    with open(manifest, "w", encoding="utf-8") as f:
-        json.dump(info, f, indent=1)
+            row("Scene", describe_render(args.scene, options, active_scene(info)))
+            if finished:
+                row("Finished", plural(len(finished), "frame") + " from the last time")
+            progress = Progress(len(options["frames"]), len(finished))
+        blender = apps.find_blender(args.blender)
+        try:
+            made = apps.run_blender(blender, args.scene, "blender_render.py", options, manifest,
+                                    on_line=progress, timeout=args.timeout)
+        finally:
+            if progress:
+                progress.stop()
+            if finished and not os.path.exists(manifest):  # it stopped before it began
+                apps.write_json(manifest, {"fingerprint": mark, "frames": finished})
+        if "error" not in made and options["format"] == "PNG" and len(made["frames"]) > 1:
+            film = {"folder": folder, "files": [frame["file"] for frame in made["frames"]],
+                    "resolution": made["resolution"], "fps": made["fps"],
+                    "fps_base": made["fps_base"], "film": os.path.join(folder, "film.mp4")}
+            joined = apps.run_blender(blender, None, "blender_film.py", film,
+                                      os.path.join(tmp, "film.json"), timeout=args.timeout)
+            made["film"] = {"file": "film.mp4", "bytes": joined["bytes"],
+                            "sha256": sha256(film["film"])}
+            apps.write_json(manifest, made)
     if args.json:
-        print(json.dumps(info, indent=1))
-    if info.get("error"):
-        return fail(info["error"])
+        print(json.dumps(made, indent=1))
+    if made.get("error"):
+        return fail(made["error"])
     if not args.json:
-        print("Done: %d frame%s in %.1fs on %s, listed in %s" % (
-            len(info["frames"]), "" if len(info["frames"]) == 1 else "s",
-            info["total_seconds"], info["device"]["type"], shown_path(manifest)))
+        if "film" in made:
+            row("Film", shown_path(os.path.join(folder, "film.mp4")))
+        elif len(made["frames"]) == 1:
+            row("Picture", shown_path(os.path.join(folder, made["frames"][0]["file"])))
+        else:
+            row("Pictures", shown_path(folder))
     return 0
-
-
-def format_duration(seconds):
-    seconds = int(round(seconds))
-    hours, rest = divmod(seconds, 3600)
-    minutes, secs = divmod(rest, 60)
-    if hours:
-        return "%dh %02dm" % (hours, minutes)
-    if minutes:
-        return "%dm %02ds" % (minutes, secs)
-    return "%ds" % secs
 
 
 def estimate_from(times, frame_count, price_per_hour=None):
@@ -409,45 +541,57 @@ def estimate_from(times, frame_count, price_per_hour=None):
 
 def cmd_estimate(args):
     with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp:
-        scene = ready_for_render(args.scene, args, tmp)
-        options = render_options(args, scene)
+        info = ready_for_render(args.scene, args, tmp)
+        options = render_options(args, active_scene(info))
+        if not args.json:
+            row("Scene", describe_render(args.scene, options, active_scene(info)))
         frames = options["frames"]
         options["frames"] = spread(frames, args.test_frames)
         options["out_dir"] = os.path.join(tmp, "frames")
-        if not args.json:
-            print("Rendering %d test frame%s of %s on this machine" % (
-                len(options["frames"]), "" if len(options["frames"]) == 1 else "s",
-                scene["name"]), flush=True)
-        info = apps.run_blender(apps.find_blender(args.blender), args.scene, "blender_render.py",
-                                options, os.path.join(tmp, "manifest.json"),
-                                on_line=None if args.json else show_frame, timeout=args.timeout)
-    if info.get("error"):
-        raise apps.AppError(info["error"])
-    times = [f["seconds"] for f in info["frames"]]
-    result = estimate_from(times, len(frames), args.price_per_hour)
-    result.update({"device": info["device"], "resolution": info["resolution"],
-                   "samples": info["samples"]})
+        progress = None if args.json else Progress(len(options["frames"]))
+        try:
+            made = apps.run_blender(apps.find_blender(args.blender), args.scene,
+                                    "blender_render.py", options,
+                                    os.path.join(tmp, "manifest.json"),
+                                    on_line=progress, timeout=args.timeout)
+        finally:
+            if progress:
+                progress.stop()
+    if made.get("error"):
+        raise apps.AppError(made["error"])
+    result = estimate_from([f["seconds"] for f in made["frames"]], len(frames),
+                           args.price_per_hour)
+    result.update({"device": made["device"], "resolution": made["resolution"],
+                   "samples": made["samples"]})
     if args.json:
         print(json.dumps(result, indent=1))
         return 0
-    device = info["device"]["type"]
-    if info["device"]["names"]:
-        device += " (%s)" % ", ".join(info["device"]["names"])
-    rows = [
-        ("Device", device),
-        ("Settings", "%d x %d, %d samples" % (info["resolution"][0], info["resolution"][1],
-                                              info["samples"])),
-        ("Per frame", "%.2fs" % result["seconds_per_frame"] if len(times) == 1 else
-         "%.2fs, and %.2fs for the first, which also loads the scene" % (
-             result["seconds_per_frame"], result["first_frame"])),
-        ("Whole job", "%d frames, %s" % (
-            result["frames"], format_duration(result["total_seconds"]))),
-    ]
+    if len(made["frames"]) == 1:
+        row("Time", "%.2fs for each frame" % result["seconds_per_frame"])
+    else:
+        row("Time", "%.2fs for each frame, and %.2fs for the first one" % (
+            result["seconds_per_frame"], result["first_frame"]))
+    row("Film", "about %s for %s" % (
+        format_duration(result["total_seconds"]), plural(len(frames), "frame")))
     if "cost" in result:
         cost = "%.2f" % result["cost"] if result["cost"] >= 0.01 else "less than 0.01"
-        rows.append(("Cost", "%s at %g per hour of this machine" % (cost, args.price_per_hour)))
-    for key, value in rows:
-        print("  %-10s  %s" % (key, value))
+        row("Cost", "%s at %g an hour" % (cost, args.price_per_hour))
+    return 0
+
+
+# Example -----------------------------------------------------------------------------------
+
+
+def cmd_example(args):
+    if apps.app_for(args.out) != "blender":
+        raise apps.AppError("the name of the scene ends in .blend")
+    output_folder(os.path.dirname(os.path.abspath(args.out)))
+    settings = ["--frames", str(args.frames), "--samples", str(args.samples),
+                "--resolution", "%dx%d" % parse_resolution(args.resolution),
+                "--engine", args.engine] + ["--missing"] * args.missing
+    apps.make_example(apps.find_blender(args.blender), args.out, settings, args.timeout)
+    print("Saved %s, a gold teapot that turns around in %s" % (
+        shown_path(args.out), plural(args.frames, "frame")))
     return 0
 
 
@@ -464,11 +608,11 @@ def cmd_engines(args):
     if args.json:
         print(json.dumps(rows, indent=1))
         return 0
-    table = [("Engine", "Maker", "Blender id", "Cinema 4D id", "Qubera worker")]
+    table = [("Engine", "Maker", "Blender id", "Cinema 4D id", "On Qubera")]
     for row in rows:
         table.append((row["engine"], row["maker"], ", ".join(row["blender_ids"]) or "-",
                       ", ".join(row["c4d_ids"]) or "-",
-                      "renders" if row["renders"] else "not yet"))
+                      "yes" if row["renders"] else "-"))
     widths = [max(len(line[i]) for line in table) for i in range(len(table[0]) - 1)]
     for line in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(line, widths)) + "  " + line[-1])
@@ -480,62 +624,81 @@ def cmd_engines(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="qubera-render",
-        description="Check, pack, estimate and render 3D scenes from the command line.",
+        prog=PROGRAM,
+        description="Check, pack, time and render 3D scenes from the command line.",
     )
     parser.add_argument("--version", action="version", version="qubera-render " + __version__)
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
 
-    def common(p):
-        p.add_argument("--json", action="store_true", help="print the result as JSON")
+    def blender(p):
         p.add_argument("--blender", metavar="PATH", help="the Blender to use")
-        p.add_argument("--c4dpy", metavar="PATH", help="the c4dpy of Cinema 4D to use")
         p.add_argument("--timeout", type=number(int, 1), metavar="SECONDS",
-                       help="stop Blender or Cinema 4D when one run takes longer than this")
+                       help="stop the app when one run takes longer than this")
+
+    def common(p):
+        blender(p)
+        p.add_argument("--json", action="store_true", help="print the result as JSON")
+
+    def cinema4d(p):
+        p.add_argument("--c4dpy", metavar="PATH", help="the c4dpy of Cinema 4D to use")
 
     def render_settings(p):
         p.add_argument("--frames", help="frames to render, like 1-48 or 1,5,10-20 "
-                       "(default: the scene's own range)")
+                       "(default: the scene's own)")
         p.add_argument("--resolution", help="720, 1080, 1440, 2160 or WIDTHxHEIGHT "
                        "(default: the scene's own)")
         p.add_argument("--samples", type=number(int, 1),
                        help="Cycles samples (default: the scene's own)")
         p.add_argument("--device", choices=("auto", "cpu", "gpu"), default="auto",
-                       help="auto uses a GPU when Cycles finds one (default: auto)")
+                       help="auto takes a GPU when Cycles finds one (default: auto)")
         p.add_argument("--threads", type=number(int, 0), default=0, help="CPU threads, 0 for all")
 
-    p = sub.add_parser("check", help="read a scene: engine, settings, files, and a verdict")
+    p = sub.add_parser("example", help="make a scene to try: a gold teapot that turns around")
+    p.add_argument("out", metavar="SCENE", help="where to save it, like teapot.blend")
+    p.add_argument("--frames", type=number(int, 1), default=24, help="default: 24")
+    p.add_argument("--resolution", default="640x360", help="default: 640x360")
+    p.add_argument("--samples", type=number(int, 1), default=32, help="default: 32")
+    p.add_argument("--engine", default="CYCLES", help="save it for another engine, like eevee")
+    p.add_argument("--missing", action="store_true", help="also use a picture that does not exist")
+    blender(p)
+    p.set_defaults(func=cmd_example)
+
+    p = sub.add_parser("check", help="read a scene, and say whether it is ready")
     p.add_argument("scenes", nargs="+", metavar="SCENE")
     common(p)
+    cinema4d(p)
     p.set_defaults(func=cmd_check)
 
-    p = sub.add_parser("pack", help="put a scene and the files it uses into one folder")
-    p.add_argument("scene", metavar="SCENE")
-    p.add_argument("--out", required=True, metavar="DIR", help="folder for the packed scene")
-    common(p)
-    p.set_defaults(func=cmd_pack)
-
-    p = sub.add_parser("estimate", help="time a few frames here and estimate the whole job")
+    p = sub.add_parser("estimate", help="time a few frames, and work out the whole film")
     p.add_argument("scene", metavar="SCENE")
     render_settings(p)
     p.add_argument("--test-frames", type=number(int, 1), default=3, metavar="N",
                    help="frames to render for the measurement (default: 3)")
     p.add_argument("--price-per-hour", type=number(float, 0), metavar="AMOUNT",
-                   help="price of one hour of this machine, for a cost estimate")
+                   help="what an hour of this computer costs, to work out the cost too")
     common(p)
     p.set_defaults(func=cmd_estimate)
 
-    p = sub.add_parser("render", help="render Cycles frames and write a manifest")
+    p = sub.add_parser("film", help="render the frames, and join them to one film")
     p.add_argument("scene", metavar="SCENE")
-    p.add_argument("--out", required=True, metavar="DIR", help="folder for the frames")
+    p.add_argument("--out", required=True, metavar="FOLDER",
+                   help="folder for the frames and the film")
     render_settings(p)
-    p.add_argument("--format", choices=("png", "exr"), default="png")
+    p.add_argument("--format", choices=("png", "exr"), default="png",
+                   help="exr gives frames only (default: png)")
     p.add_argument("--allow-missing", action="store_true",
                    help="render even when files are missing")
     common(p)
-    p.set_defaults(func=cmd_render)
+    p.set_defaults(func=cmd_film)
 
-    p = sub.add_parser("engines", help="list the engines, and which the worker renders")
+    p = sub.add_parser("pack", help="put a scene and the files it uses together")
+    p.add_argument("scene", metavar="SCENE")
+    p.add_argument("--out", required=True, metavar="FOLDER", help="folder for the packed scene")
+    common(p)
+    cinema4d(p)
+    p.set_defaults(func=cmd_pack)
+
+    p = sub.add_parser("engines", help="list the render engines that check recognizes")
     p.add_argument("--json", action="store_true", help="print the list as JSON")
     p.set_defaults(func=cmd_engines)
     return parser

@@ -1,6 +1,6 @@
 """Inside Blender: describe the scenes of the open .blend file as JSON.
 
-blender -b --factory-startup --disable-autoexec FILE.blend --python blender_check.py -- OUT.json '{"file": "FILE.blend"}'
+blender -b --factory-startup --disable-autoexec FILE.blend --python blender_check.py -- OUT.json
 """
 
 import os

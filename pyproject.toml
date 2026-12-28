@@ -5,16 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "qubera-render"
 version = "0.1.0"
-description = "Check, pack, estimate and render 3D scenes from the command line."
+description = "Check, pack, time and render 3D scenes from the command line."
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [{ name = "Qubera" }]
-keywords = ["blender", "cinema4d", "cycles", "rendering", "render farm"]
+keywords = ["blender", "cinema4d", "cycles", "rendering"]
 classifiers = [
     "Environment :: Console",
     "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Graphics :: 3D Rendering",

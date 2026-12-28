@@ -1,4 +1,4 @@
-"""The whole tool with a real Blender: check, pack, render and estimate on generated scenes.
+"""The whole tool with a real Blender, on scenes that these tests make themselves.
 
 Skipped when Blender is not found (set BLENDER to point at one).
 """
@@ -13,11 +13,9 @@ import tempfile
 import unittest
 
 from qubera_render import apps
-from qubera_render.engines import WORKER_BLENDER
+from qubera_render.engines import QUBERA_BLENDER
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-GENERATOR = os.path.join(ROOT, "examples", "blender_scene.py")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Engine ids saved into scenes that are then opened without any add-on.
 FOREIGN_ENGINES = {
@@ -66,7 +64,7 @@ except apps.AppError:
 def tool(*args):
     env = dict(os.environ, BLENDER=BLENDER, PYTHONPATH=ROOT)
     proc = subprocess.run([sys.executable, "-m", "qubera_render"] + list(args),
-                          capture_output=True, text=True, env=env, timeout=600)
+                          capture_output=True, encoding="utf-8", env=env, timeout=600)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -75,6 +73,27 @@ def png_size(path):
         head = f.read(24)
     assert head[:8] == b"\x89PNG\r\n\x1a\n", path
     return struct.unpack(">II", head[16:24])
+
+
+def box(data, *path):
+    """The contents of a box in an MP4 file, by the names of the boxes around it."""
+    for name in path:
+        place = 0
+        while data[place + 4:place + 8] != name:
+            place += struct.unpack(">I", data[place:place + 4])[0]
+        data = data[place + 8:place + struct.unpack(">I", data[place:place + 4])[0]]
+    return data
+
+
+def film_facts(path):
+    """Width, height, seconds and codec of an MP4 file."""
+    with open(path, "rb") as f:
+        data = f.read()
+    about, track = box(data, b"moov", b"mvhd"), box(data, b"moov", b"trak", b"tkhd")
+    scale, length = struct.unpack(">II", about[12:20])
+    width, height = struct.unpack(">II", track[-8:])
+    kind = box(data, b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd")[12:16]
+    return width >> 16, height >> 16, length / scale, kind
 
 
 @unittest.skipIf(BLENDER is None, "Blender not found")
@@ -86,13 +105,11 @@ class BlenderTest(unittest.TestCase):
 
         def make(name, *options):
             path = os.path.join(cls.dir, name)
-            subprocess.run(
-                [BLENDER, "-b", "--factory-startup", "-noaudio", "--python-exit-code", "3",
-                 "--python", GENERATOR, "--", path] + list(options),
-                check=True, capture_output=True, timeout=300)
+            code, _, err = tool("example", path, *options)
+            assert code == 0, err
             return path
 
-        cls.ring = make("ring.blend")
+        cls.teapot = make("teapot.blend")
         cls.mixed = os.path.join(cls.dir, "mixed.blend")
         subprocess.run([BLENDER, "-b", "--factory-startup", "-noaudio", "--python-exit-code", "3",
                         "--python-expr", MIXED, "--", cls.mixed],
@@ -107,21 +124,21 @@ class BlenderTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def check(self, path):
-        """The verdict on a scene. A Blender newer than the worker's saves scenes that the worker
-        cannot open; that problem is checked here, and left out of the result."""
         code, out, err = tool("check", "--json", path)
         self.assertIn(code, (0, 1), err)
         info = json.loads(out)
         review = info["review"]
         self.assertEqual(code, 0 if review["ready"] else 1)
-        newer = tuple(map(int, info["saved_with"].split("."))) > WORKER_BLENDER
-        about_the_worker = [p for p in review["problems"] if "the Qubera worker has" in p]
-        self.assertEqual(len(about_the_worker), 1 if newer else 0)
-        review["problems"] = [p for p in review["problems"] if p not in about_the_worker]
-        return 1 if review["problems"] else 0, review
+        # Qubera has a note for every scene from a Blender that is newer than its own.
+        newer = tuple(map(int, info["saved_with"].split("."))) > QUBERA_BLENDER
+        about_qubera = [note for note in review["notes"] if "Qubera renders with" in note]
+        self.assertEqual(len(about_qubera), 1 if newer else 0)
+        self.assertEqual(review["ready_for_qubera"], review["ready"] and not newer)
+        review["notes"] = [note for note in review["notes"] if note not in about_qubera]
+        return code, review
 
     def test_ready_scene(self):
-        code, review = self.check(self.ring)
+        code, review = self.check(self.teapot)
         self.assertEqual(code, 0)
         self.assertEqual(review["engine"]["id"], "CYCLES")
 
@@ -147,10 +164,11 @@ class BlenderTest(unittest.TestCase):
                 self.assertEqual(review["engine"]["name"], FOREIGN_ENGINES[engine])
                 self.assertFalse(review["engine"]["renders"])
 
-    def test_eevee_is_not_rendered_yet(self):
+    def test_eevee(self):
         code, review = self.check(self.eevee)
         self.assertEqual(code, 1)
-        self.assertEqual(review["engine"]["name"], "EEVEE")
+        self.assertEqual(review["problems"],
+                         ["the scene uses EEVEE, so choose Cycles in Render Properties"])
 
     def test_missing_file(self):
         code, review = self.check(self.missing)
@@ -164,59 +182,98 @@ class BlenderTest(unittest.TestCase):
         result = json.loads(stdout)
         self.assertTrue(os.path.isfile(result["scene_file"]))
         self.assertEqual([os.path.basename(f["path"]) for f in result["packed_now"]],
-                         ["checker.png"])
+                         ["dots.png"])
         self.assertEqual([os.path.basename(f["path"]) for f in result["not_packed"]],
                          ["missing.png"])
         code, review = self.check(result["scene_file"])
         self.assertEqual(review["problems"], ["1 file missing"])
 
-    def test_render(self):
-        out = os.path.join(self.dir, "frames")
-        code, stdout, err = tool("render", self.ring, "--out", out, "--frames", "1,12",
-                                 "--resolution", "64x36", "--samples", "4",
-                                 "--device", "cpu", "--threads", "2")
+    def film(self, folder, *options):
+        """Render the teapot into FOLDER, small and quick. Returns the manifest and the output."""
+        out = os.path.join(self.dir, folder)
+        code, stdout, err = tool("film", self.teapot, "--out", out, "--resolution", "64x36",
+                                 "--samples", "4", "--device", "cpu", *options)
         self.assertEqual(code, 0, err + stdout)
         with open(os.path.join(out, "manifest.json")) as f:
-            manifest = json.load(f)
-        self.assertEqual([f["frame"] for f in manifest["frames"]], [1, 12])
+            return out, json.load(f), stdout
+
+    def test_film(self):
+        out, manifest, stdout = self.film("film", "--frames", "1-5,12", "--threads", "2")
+        self.assertEqual([f["frame"] for f in manifest["frames"]], [1, 2, 3, 4, 5, 12])
         self.assertEqual(manifest["device"]["type"], "CPU")
-        for frame in manifest["frames"]:
-            path = os.path.join(out, frame["file"])
-            self.assertEqual(png_size(path), (64, 36))
-            with open(path, "rb") as f:
-                self.assertEqual(hashlib.sha256(f.read()).hexdigest(), frame["sha256"])
+        for made in manifest["frames"] + [manifest["film"]]:
+            with open(os.path.join(out, made["file"]), "rb") as f:
+                data = f.read()
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()),
+                             (made["bytes"], made["sha256"]))
+        self.assertEqual(png_size(os.path.join(out, "frame_0012.png")), (64, 36))
+        self.assertEqual(film_facts(os.path.join(out, "film.mp4")), (64, 36, 6 / 24, b"avc1"))
+        self.assertIn("film.mp4", stdout.splitlines()[-1])
+
+    def test_film_with_odd_sides(self):
+        out, manifest, _ = self.film("odd", "--frames", "1-2", "--resolution", "65x37")
+        self.assertEqual(manifest["resolution"], [65, 37])
+        self.assertEqual(film_facts(os.path.join(out, "film.mp4"))[:2], (64, 36))
+
+    def test_one_picture(self):
+        out, manifest, stdout = self.film("picture", "--frames", "7")
+        self.assertEqual(sorted(os.listdir(out)), ["frame_0007.png", "manifest.json"])
+        self.assertNotIn("film", manifest)
+        self.assertIn("frame_0007.png", stdout.splitlines()[-1])
+
+    def test_exr(self):
+        out, _, _ = self.film("exr", "--frames", "1-2", "--format", "exr")
+        self.assertEqual(sorted(os.listdir(out)),
+                         ["frame_0001.exr", "frame_0002.exr", "manifest.json"])
+
+    def test_go_on_where_it_stopped(self):
+        out, first, _ = self.film("stopped", "--frames", "1-3")
+        os.remove(os.path.join(out, "frame_0002.png"))
+        with open(os.path.join(out, "frame_0003.png"), "ab") as f:
+            f.write(b"changed")
+        os.utime(os.path.join(out, "frame_0001.png"), (1, 1))
+        _, second, stdout = self.film("stopped", "--frames", "1-4")
+        self.assertIn("1 frame from the last time", stdout)
+        self.assertEqual(os.stat(os.path.join(out, "frame_0001.png")).st_mtime, 1)
+        self.assertEqual([f["frame"] for f in second["frames"]], [1, 2, 3, 4])
+        self.assertEqual([f["sha256"] for f in first["frames"]],
+                         [f["sha256"] for f in second["frames"][:3]])
+        _, _, stdout = self.film("stopped", "--frames", "1-4", "--samples", "5")
+        self.assertNotIn("from the last time", stdout)
 
     def test_the_same_frame_twice(self):
         files = []
-        for out in ("once", "twice"):
-            out = os.path.join(self.dir, out)
-            code, _, err = tool("render", self.ring, "--out", out, "--frames", "3", "--resolution",
-                                "64x36", "--samples", "4", "--device", "cpu")
-            self.assertEqual(code, 0, err)
+        for folder in ("once", "twice"):
+            out, _, _ = self.film(folder, "--frames", "3")
             with open(os.path.join(out, "frame_0003.png"), "rb") as f:
                 files.append(f.read())
         self.assertEqual(files[0], files[1])
-        for text in (b"tEXt", b"ring.blend"):
+        for text in (b"tEXt", b"teapot.blend"):
             self.assertNotIn(text, files[0])
+
+    def test_example_needs_a_name_for_blender(self):
+        code, _, err = tool("example", os.path.join(self.dir, "teapot.txt"))
+        self.assertEqual(code, 2)
+        self.assertIn("only .blend", err)
 
     def test_check_goes_on_after_a_bad_file(self):
         bad = os.path.join(self.dir, "bad.blend")
         with open(bad, "wb") as f:
             f.write(b"not a scene")
-        code, stdout, err = tool("check", "--json", bad, self.ring)
+        code, stdout, err = tool("check", "--json", bad, self.teapot)
         self.assertEqual(code, 2)
         self.assertIn("bad.blend: ", err)
         self.assertEqual([json.loads(line)["review"]["engine"]["id"] for line in
                           stdout.splitlines()], ["CYCLES"])
 
     def test_render_into_a_folder_that_cannot_be_made(self):
-        code, _, err = tool("render", self.ring, "--out", os.path.join(self.ring, "frames"))
+        code, _, err = tool("film", self.teapot, "--out", os.path.join(self.teapot, "frames"))
         self.assertEqual(code, 2)
         self.assertIn("cannot make the folder", err)
         self.assertNotIn("Traceback", err)
 
     def test_render_refuses_other_engines(self):
-        code, _, err = tool("render", self.foreign["octane"], "--out",
+        code, _, err = tool("film", self.foreign["octane"], "--out",
                             os.path.join(self.dir, "never"))
         self.assertEqual(code, 2)
         self.assertIn("not ready", err)
@@ -224,7 +281,7 @@ class BlenderTest(unittest.TestCase):
     def test_estimate(self):
         settings = ["--resolution", "160x90", "--samples", "16", "--device", "cpu",
                     "--threads", "2"]
-        code, stdout, err = tool("estimate", "--json", self.ring, "--price-per-hour", "1.5",
+        code, stdout, err = tool("estimate", "--json", self.teapot, "--price-per-hour", "1.5",
                                  *settings)
         self.assertEqual(code, 0, err)
         result = json.loads(stdout)
@@ -232,12 +289,12 @@ class BlenderTest(unittest.TestCase):
         self.assertIn("cost", result)
 
         # A loose bound: other work on the machine moves both numbers.
-        code, stdout, err = tool("render", "--json", self.ring, "--out",
+        code, stdout, err = tool("film", "--json", self.teapot, "--out",
                                  os.path.join(self.dir, "all"), *settings)
         self.assertEqual(code, 0, err)
         actual = json.loads(stdout)["total_seconds"]
         self.assertTrue(actual / 4 < result["total_seconds"] < actual * 4,
-                        "estimate %.1fs, render %.1fs" % (result["total_seconds"], actual))
+                        "estimate %.1fs, film %.1fs" % (result["total_seconds"], actual))
 
 
 if __name__ == "__main__":
