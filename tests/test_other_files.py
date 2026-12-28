@@ -94,7 +94,8 @@ for step in steps:
     graph, points = bpy.context.evaluated_depsgraph_get(), []
     for shown in graph.object_instances:
         thing = shown.object
-        if thing.type == "MESH" and len(thing.data.vertices) > 4:  # and not the floor
+        floor = thing.name == "Ground" or thing.type == "MESH" and len(thing.data.vertices) == 4
+        if thing.type == "MESH" and not floor:
             near = np.empty(len(thing.data.vertices) * 3, np.float32)
             thing.data.vertices.foreach_get("co", near)
             place = np.array(shown.matrix_world)
@@ -215,6 +216,10 @@ class OtherFilesTest(unittest.TestCase):
         pink = [p for p in picture if p[0] > 180 and p[1] < 80 and p[2] > 180]
         self.assertEqual(pink, [])
 
+    def shows_green(self, picture):
+        """Whether the picture on a post, which is green, is there. The post is blue without it."""
+        return any(green > 1.5 * max(red, blue, 20) for red, green, blue in picture)
+
     def test_the_teapot_is_the_same_in_every_file(self):
         for kind in KINDS:
             with self.subTest(kind=kind):
@@ -222,6 +227,9 @@ class OtherFilesTest(unittest.TestCase):
                 self.assertTrue(info["review"]["ready"])
                 self.assertEqual((scene["frames"], scene["fps"]), (24, 24))
                 self.assertEqual(info["source"]["program"], "Blender")
+                # The dots on the floor, and in USD also the light of the room.
+                self.assertEqual(info["source"]["counts"]["images"],
+                                 {"abc": 0, "usdz": 2}.get(kind, 1))
                 blend = self.pack(self.path("teapot." + kind))
                 self.assert_same_form(blend, self.path("teapot.blend"), steps=(0, 7, 23))
 
@@ -275,6 +283,7 @@ class OtherFilesTest(unittest.TestCase):
                 self.assertNotEqual(*pictures)
                 for picture in pictures:
                     self.assert_good_picture(picture)
+                self.assertEqual(self.shows_green(pictures[0]), name.endswith("gltf"))
                 form, = self.form(self.pack(self.path(name)), steps=(5,))
                 left, low, right, high = form["picture"]
                 self.assertTrue(-1 <= left < right <= 1 and -1 <= low < high <= 1, form["picture"])
@@ -285,6 +294,8 @@ class OtherFilesTest(unittest.TestCase):
         info, _ = self.check(scene)
         self.assertEqual([os.path.basename(f["path"]) for f in info["files"]], ["wood.png"])
         self.assertTrue(info["review"]["ready"])
+        pictures, _ = self.film(scene, "wooden", "--frames", "1")
+        self.assertTrue(self.shows_green(pictures[0]))
         folder = tempfile.mkdtemp(dir=self.dir)
         shutil.copy(scene, folder)
         lonely = os.path.join(folder, "post.usda")
@@ -293,10 +304,11 @@ class OtherFilesTest(unittest.TestCase):
         self.assertRegex(out, r"missing: .*wood\.png")
         code, _, err = tool("film", lonely, "--out", os.path.join(folder, "film"), *SMALL)
         self.assertEqual(code, 2)
-        self.assertIn("1 file missing", err)
+        self.assertIn("1 file is missing", err)
         pictures, _ = self.film(lonely, os.path.join(folder, "film"), "--frames", "1",
                                 "--allow-missing")
         self.assert_good_picture(pictures[0])
+        self.assertFalse(self.shows_green(pictures[0]))
         code, out, _ = tool("pack", lonely, "--out", os.path.join(folder, "packed"))
         self.assertEqual(code, 1)
         self.assertRegex(out, r"not packed \(image, missing\): .*wood\.png")
@@ -342,9 +354,9 @@ class OtherFilesTest(unittest.TestCase):
         blend = self.pack(self.path("teapot.usdz"))
         info, _ = self.check(blend)
         self.assertEqual([text for text in info["review"]["problems_for_qubera"]
-                          if "Qubera renders with" not in text], [])
+                          if "the one that Qubera uses" not in text], [])
         info, _ = self.check(self.path("teapot.usdz"))
-        self.assertIn("run pack first, to make a .blend of it",
+        self.assertIn("run pack first, because Qubera renders a .blend file",
                       info["review"]["problems_for_qubera"])
 
     def test_files_that_are_something_else(self):

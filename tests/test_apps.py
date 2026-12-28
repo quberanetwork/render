@@ -3,6 +3,7 @@ small shell commands play the app."""
 
 import json
 import os
+import plistlib
 import tempfile
 import time
 import unittest
@@ -88,6 +89,25 @@ class FindTest(unittest.TestCase):
             with open(program, "w"):
                 os.chmod(program, 0o700)
             self.assertEqual(apps.find_blender(app), program)
+
+    def test_the_newest_blender_comes_first(self):
+        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
+            for app, version in (("Blender.app", "4.5.1"), ("Blender LTS.app", "5.2.10"),
+                                 ("Blender new.app", "5.2.9")):
+                inside = os.path.join(tmp, app, "Contents")
+                os.makedirs(os.path.join(inside, "MacOS"))
+                open(os.path.join(inside, "MacOS", "Blender"), "w").close()
+                with open(os.path.join(inside, "Info.plist"), "wb") as f:
+                    plistlib.dump({"CFBundleShortVersionString": version}, f)
+            for folder in ("Blender 5.2", "Blender 10.1", "Blender 9.4"):
+                os.makedirs(os.path.join(tmp, "windows", folder))
+                open(os.path.join(tmp, "windows", folder, "blender.exe"), "w").close()
+            macs = apps._newest_first(os.path.join(tmp, "*.app", "Contents", "MacOS", "Blender"))
+            self.assertEqual([path[len(tmp) + 1:].split(os.sep)[0] for path in macs],
+                             ["Blender LTS.app", "Blender new.app", "Blender.app"])
+            windows = apps._newest_first(os.path.join(tmp, "windows", "*", "blender.exe"))
+            self.assertEqual([os.path.basename(os.path.dirname(path)) for path in windows],
+                             ["Blender 10.1", "Blender 9.4", "Blender 5.2"])
 
 
 class KindTest(unittest.TestCase):

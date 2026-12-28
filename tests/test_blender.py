@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from qubera_render import apps
 from qubera_render.engines import QUBERA_BLENDER
@@ -197,7 +198,8 @@ class BlenderTest(unittest.TestCase):
         self.assertEqual(review["ready_for_qubera"], not review["problems_for_qubera"])
         # A Blender that is newer than the one of Qubera saves scenes that Qubera cannot open.
         newer = tuple(map(int, info["saved_with"].split("."))) > QUBERA_BLENDER
-        too_new = [text for text in review["problems_for_qubera"] if "Qubera renders with" in text]
+        too_new = [text for text in review["problems_for_qubera"]
+                   if "the one that Qubera uses" in text]
         self.assertEqual(len(too_new), 1 if newer else 0)
         review["problems_for_qubera"] = [text for text in review["problems_for_qubera"]
                                          if text not in too_new]
@@ -219,7 +221,7 @@ class BlenderTest(unittest.TestCase):
         code, review = self.check(self.mixed)
         self.assertEqual((code, review["problems"]), (0, []))
         self.assertEqual(review["notes"], [
-            "1 driver uses a Python expression; scripts in a scene do not run here"])
+            "1 driver uses a Python expression, and the scripts in a scene stay off"])
         stays = ["1 file is used by a linked .blend, so pack that .blend in Blender first",
                  "1 image sequence stays outside the .blend", "1 volume stays outside the .blend",
                  "1 other file stays outside the .blend"]
@@ -260,7 +262,7 @@ class BlenderTest(unittest.TestCase):
         out = os.path.join(os.path.dirname(scene), "film")
         code, _, err = tool("film", scene, "--out", out, "--device", "cpu", "--frames", "2-3")
         self.assertEqual(code, 2)
-        self.assertIn("1 file missing", err)
+        self.assertIn("1 file is missing", err)
         code, _, err = tool("film", scene, "--out", out, "--device", "cpu", "--frames", "1-2,4")
         self.assertEqual(code, 0, err)
         with open(os.path.join(out, "manifest.json")) as f:
@@ -287,10 +289,15 @@ class BlenderTest(unittest.TestCase):
         self.assertEqual(review["problems"],
                          ["the scene uses EEVEE, so choose Cycles in Render Properties"])
 
+    def test_an_old_blender(self):
+        with mock.patch.object(apps, "OLDEST", (99, 0)):
+            with self.assertRaisesRegex(apps.AppError, "is Blender .*, so install 99.0 or newer"):
+                apps.make_example(BLENDER, os.path.join(self.dir, "old.blend"), [])
+
     def test_missing_file(self):
         code, review = self.check(self.missing)
         self.assertEqual(code, 1)
-        self.assertIn("1 file missing", review["problems"])
+        self.assertIn("1 file is missing", review["problems"])
 
     def test_pack(self):
         out = os.path.join(self.dir, "packed")
@@ -303,7 +310,7 @@ class BlenderTest(unittest.TestCase):
         self.assertEqual([os.path.basename(f["path"]) for f in result["not_packed"]],
                          ["missing.png"])
         code, review = self.check(result["scene_file"])
-        self.assertEqual(review["problems"], ["1 file missing"])
+        self.assertEqual(review["problems"], ["1 file is missing"])
 
     def film(self, folder, *options):
         """Render the teapot into FOLDER, small and quick. Returns the manifest and the output."""
@@ -414,7 +421,7 @@ class BlenderTest(unittest.TestCase):
         code, _, err = tool("film", self.foreign["octane"], "--out",
                             os.path.join(self.dir, "never"))
         self.assertEqual(code, 2)
-        self.assertIn("not ready", err)
+        self.assertIn("fix this first", err)
 
     def test_estimate(self):
         settings = ["--resolution", "160x90", "--samples", "16", "--device", "cpu",

@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Runs the tool from this folder: python3 render check SCENE"""
+
+import sys
+
+from qubera_render import cli
+
+cli.PROGRAM = "python3 render"
+sys.exit(cli.main())

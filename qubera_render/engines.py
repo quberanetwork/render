@@ -7,12 +7,14 @@ reported, with its raw value, as an unknown engine.
 
 from dataclasses import dataclass
 
-__all__ = ["Engine", "ENGINES", "BLENDER_IDS", "engine_for", "QUBERA_BLENDER", "QUBERA_MB"]
+__all__ = ["Engine", "ENGINES", "BLENDER_IDS", "engine_for", "QUBERA_BLENDER", "QUBERA_FRAMES",
+           "QUBERA_GB"]
 
 # Qubera renders with this Blender, and it is the one in the Dockerfile. It opens scenes that were
 # saved with this version or an older one.
 QUBERA_BLENDER = (5, 2)
-QUBERA_MB = 25  # the largest .blend file it takes, with 2**20 bytes in a MB
+QUBERA_GB = 2  # the largest .blend file it takes, with 2**30 bytes in a GB
+QUBERA_FRAMES = 1000  # the most frames in one task
 
 
 @dataclass(frozen=True)

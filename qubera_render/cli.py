@@ -13,7 +13,8 @@ import tempfile
 import time
 
 from . import __version__, apps
-from .engines import BLENDER_IDS, ENGINES, QUBERA_BLENDER, QUBERA_MB, engine_for
+from .engines import (BLENDER_IDS, ENGINES, QUBERA_BLENDER, QUBERA_FRAMES, QUBERA_GB,
+                      engine_for)
 
 RESOLUTIONS = {
     "720": (1280, 720),
@@ -111,12 +112,12 @@ def find_problems(info):
     if info.get("too_new"):
         problems["version"] = info["too_new"]
     if scene["camera"] is None:
-        problems["camera"] = "the scene has no active camera"
+        problems["camera"] = "the scene needs an active camera"
     if scene["frames"] < 1:
         problems["frames"] = "the frame range is empty"
     missing = sum(not f["exists"] for f in info["files"])
     if missing:
-        problems["files"] = "%d file%s missing" % (missing, "" if missing == 1 else "s")
+        problems["files"] = "%s missing" % are(missing, "file")
     return problems
 
 
@@ -125,26 +126,25 @@ def find_qubera_problems(info, problems):
     found = [text for kind, text in problems.items() if kind != "version"]  # of the Blender here
     outside = [f for f in info["files"] if f["exists"] and f["kind"] not in STAYS_OUTSIDE]
     if info.get("source"):
-        found.append("run pack first, to make a .blend of it")
+        found.append("run pack first, because Qubera renders a .blend file")
         outside = []
     for linked, where in ((False, "outside the .blend, so run pack first"),
                           (True, "used by a linked .blend, so pack that .blend in Blender first")):
         count = sum(f["linked"] == linked for f in outside)
         if count:
-            found.append("%s %s %s" % (plural(count, "file"), "is" if count == 1 else "are", where))
+            found.append("%s %s" % (are(count, "file"), where))
     for kind in STAYS_OUTSIDE:
         owners = {f["owner"] for f in info["files"] if f["kind"] == kind}
         if owners:
             found.append("%s stay%s outside the .blend" % (
                 plural(len(owners), kind), "s" if len(owners) == 1 else ""))
-    size = info.get("blend_size", info["file_size"]) / 2 ** 20
-    if size > QUBERA_MB:
-        found.append("the .blend is %g MB, and %d MB is the most" % (
-            math.ceil(size * 10) / 10, QUBERA_MB))
+    size = info.get("blend_size", info["file_size"]) / 2 ** 30
+    if size > QUBERA_GB:
+        found.append("the .blend is %g GB, and Qubera takes up to %d GB" % (
+            math.ceil(size * 10) / 10, QUBERA_GB))
     if tuple(int(part) for part in info["saved_with"].split(".")) > QUBERA_BLENDER:
-        found.append("%s with Blender %s, and Qubera renders with %d.%d" % (
-            ("pack saves" if info.get("source") else "the scene was saved", info["saved_with"])
-            + QUBERA_BLENDER))
+        found.append("%s it with Blender %d.%d, the one that Qubera uses" % (
+            ("pack" if info.get("source") else "save",) + QUBERA_BLENDER))
     return found
 
 
@@ -155,19 +155,19 @@ def review(info):
     problems, notes = find_problems(info), []
     for_qubera = find_qubera_problems(info, problems)
     if scene["engine_source"] != "file":
-        notes.append("the engine could not be read from the file; Blender reports EEVEE when the "
-                     "add-on of an engine is missing")
+        notes.append("this engine comes from Blender, which says EEVEE when the add-on of "
+                     "another engine is missing")
     if scene["output"].get("video"):
-        notes.append("the scene writes a video; this tool renders the frames and joins them itself")
+        notes.append("the scene writes a video, and film writes frames and an MP4")
     if scene.get("percentage", 100) != 100:
         notes.append("the scene renders at %d%% of its resolution" % scene["percentage"])
     drivers = info.get("scripted_drivers")
     if drivers:
-        notes.append("%s; scripts in a scene do not run here" % (
+        notes.append("%s, and the scripts in a scene stay off" % (
             "1 driver uses a Python expression" if drivers == 1 else
             "%d drivers use Python expressions" % drivers))
     if info.get("scripts"):
-        notes.append("text blocks that register scripts do not run: %s" % ", ".join(info["scripts"]))
+        notes.append("the scripts in these text blocks stay off: " + ", ".join(info["scripts"]))
     if info.get("source"):
         notes += info["source"]["notes"]
     info["review"] = {
@@ -179,6 +179,10 @@ def review(info):
         "ready_for_qubera": not for_qubera,
         "problems_for_qubera": for_qubera,
         "notes": notes,
+        "notes_for_qubera": ["Qubera renders up to %s frames in one task, so send this film in %s"
+                             % ("{:,}".format(QUBERA_FRAMES), plural(
+                                 math.ceil(scene["frames"] / QUBERA_FRAMES), "part"))]
+        if scene["frames"] > QUBERA_FRAMES else [],
     }
     return info
 
@@ -246,9 +250,9 @@ def describe_source(source):
 
 
 def describe_contents(source):
-    """'12 shapes, 3 materials, 2 pictures, 1 camera', without what the file does not have."""
-    names = {"meshes": "shape", "materials": "material", "images": "picture",
-             "armatures": "skeleton", "cameras": "camera", "lights": "lamp"}
+    """'12 shapes, 3 materials, 2 textures, 1 camera', for everything that the file has."""
+    names = {"meshes": "shape", "materials": "material", "images": "texture",
+             "armatures": "skeleton", "cameras": "camera", "lights": "light"}
     return ", ".join(plural(source["counts"][key], name) for key, name in names.items()
                      if source["counts"].get(key))
 
@@ -267,7 +271,8 @@ def describe_samples(scene):
     return None
 
 
-def print_check(info):
+def print_check(info, qubera=False):
+    """What the scene holds, and what to fix first: here, or with QUBERA before you send it."""
     r = info["review"]
     scene = next(s for s in info["scenes"] if s["name"] == r["scene"])
     source = info.get("source")
@@ -297,8 +302,8 @@ def print_check(info):
         rows.append(("Samples", samples))
     rows.append(("Camera", scene["camera"] or "none"))
     missing = [f for f in info["files"] if not f["exists"]]
-    files = "%d used, %d missing" % (len(info["files"]), len(missing))
-    rows.append(("Files", files if source else files + ", %d packed" % info["packed_files"]))
+    rows.append(("Files", "everything is inside" if not info["files"] else "%d used%s" % (
+        len(info["files"]), ", %d missing" % len(missing) if missing else "")))
     folder = os.path.dirname(os.path.abspath(info["file"]))
     rows += [("", "missing: " + shown_path(f["path"], folder)) for f in missing[:MAX_LINES]]
     if len(missing) > MAX_LINES:
@@ -309,23 +314,15 @@ def print_check(info):
     for key, value in rows:
         print("  %-*s  %s" % (width, key, value))
     print()
-    if r["ready"]:
-        print("  Ready to render.")
-    else:
-        print("  Not ready:")
-        for problem in r["problems"]:
+    problems = r["problems_for_qubera"] if qubera else r["problems"]
+    if problems:
+        print("  Fix this first:")
+        for problem in problems:
             print("  - " + problem)
-    for note in r["notes"]:
-        print("  Note: " + note)
-    print()
-    more = [problem for problem in r["problems_for_qubera"] if problem not in r["problems"]]
-    if r["ready_for_qubera"]:
-        verdict = "Ready for Qubera"
     else:
-        verdict = "Not ready for Qubera" + ("" if r["ready"] else " either")
-    print("  %s%s" % (verdict, ":" if more else "."))
-    for problem in more:
-        print("  - " + problem)
+        print("  Ready to render%s." % (" on Qubera" if qubera else ""))
+    for note in r["notes"] + r["notes_for_qubera"] * qubera:
+        print("  Note: " + note)
 
 
 def labeled(label, lines):
@@ -336,7 +333,7 @@ def labeled(label, lines):
 
 
 def fail(error):
-    print("qubera-render: %s" % error, file=sys.stderr)
+    print("%s: %s" % (PROGRAM.split()[-1], error), file=sys.stderr)
     return 2
 
 
@@ -353,9 +350,9 @@ def cmd_check(args):
             print(json.dumps(info), flush=True)
         else:
             print(path)
-            print_check(info)
+            print_check(info, args.qubera)
             print(flush=True)
-        if not info["review"]["ready"]:
+        if not info["review"]["ready_for_qubera" if args.qubera else "ready"]:
             status = max(status, 1)
     return status
 
@@ -429,6 +426,11 @@ def plural(number, word):
     return "%d %s%s" % (number, word, "" if number == 1 else "s")
 
 
+def are(number, word):
+    """'1 file is', '2 files are'."""
+    return "%s %s" % (plural(number, word), "is" if number == 1 else "are")
+
+
 def format_duration(seconds):
     seconds = int(round(seconds))
     hours, rest = divmod(seconds, 3600)
@@ -446,8 +448,8 @@ class Progress:
     WIDTH = 20
 
     def __init__(self, total, done=0):
-        self.total, self.done, self.before = total, done, done
-        self.started = time.monotonic()
+        self.total, self.done = total, done
+        self.started, self.times = time.monotonic(), []
         self.live = sys.stdout.isatty()
 
     def __call__(self, line):
@@ -459,18 +461,20 @@ class Progress:
         else:
             frame, seconds = rest.split()
             self.done += 1
+            self.times.append(float(seconds))
             if self.live:
                 self.draw()
             else:
-                row("Frame", "%s in %.1fs" % (frame, float(seconds)))
+                row("Frame", "%s in %.1fs" % (frame, self.times[-1]))
 
     def draw(self):
-        passed, new = time.monotonic() - self.started, self.done - self.before
         text = "%d of %d" % (self.done, self.total)
+        later = self.times[1:]  # the first frame also loads the scene
         if self.done == self.total:
-            text += " in " + format_duration(passed)
-        elif new:
-            text += ", about %s to go" % format_duration(passed / new * (self.total - self.done))
+            text += " in " + format_duration(time.monotonic() - self.started)
+        elif later:
+            text += ", about %s to go" % format_duration(
+                sum(later) / len(later) * (self.total - self.done))
         full = self.WIDTH * self.done // self.total
         bar = "\u2501" * full + "\u2500" * (self.WIDTH - full)
         if in_color():
@@ -485,7 +489,8 @@ class Progress:
 
 def describe_device(device):
     names = [name.split(" (")[0] for name in device["names"]]
-    return ", ".join(dict.fromkeys(names)) or ("CPU" if device["type"] == "CPU" else device["type"])
+    return "%s with Blender %s" % (
+        ", ".join(dict.fromkeys(names)) or device["type"], device["blender"])
 
 
 def describe_render(path, options, scene):
@@ -532,7 +537,7 @@ def ready_for_render(path, args, tmp, allow_missing=False):
     problems = [text for kind, text in find_problems(info).items()
                 if not (allow_missing and kind == "files")]
     if problems:
-        raise apps.AppError("the scene is not ready: " + "; ".join(problems))
+        raise apps.AppError("fix this first: " + "; ".join(problems))
     return info, blend
 
 
@@ -590,7 +595,8 @@ def finished_frames(manifest, mark, wanted):
             earlier = json.load(f)
         if earlier["fingerprint"] != mark:
             return []
-        return [frame for frame in earlier["frames"] if frame["frame"] in wanted and unchanged(frame)]
+        return [frame for frame in earlier["frames"]
+                if frame["frame"] in wanted and unchanged(frame)]
     except (OSError, ValueError, KeyError, TypeError):  # no manifest, or not one of ours
         return []
 
@@ -707,8 +713,11 @@ def cmd_example(args):
                 "--resolution", "%dx%d" % parse_resolution(args.resolution),
                 "--engine", args.engine] + ["--missing"] * args.missing
     apps.make_example(apps.find_blender(args.blender), args.out, settings, args.timeout)
+    made = [args.out]
+    if apps.kind_of(args.out) == "Blender":  # every other kind has its picture inside
+        made.append(os.path.join(os.path.dirname(args.out), "textures", "teapot-floor.png"))
     print("Saved %s, a gold teapot that turns around in %s" % (
-        shown_path(args.out), plural(args.frames, "frame")))
+        " and ".join(map(shown_path, made)), plural(args.frames, "frame")))
     return 0
 
 
@@ -743,12 +752,12 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     def blender(p):
-        p.add_argument("--blender", metavar="PATH", help="the Blender to use")
+        p.add_argument("--blender", metavar="PATH", help="the Blender to use (default: the newest one)")
         p.add_argument("--timeout", type=number(1), metavar="SECONDS",
                        help="stop the app when one run takes longer than this")
 
     def common(p):
-        p.add_argument("--camera", metavar="NAME", help="look through this camera "
+        p.add_argument("--camera", metavar="NAME", help="another camera in the scene "
                        "(default: the active one)")
         blender(p)
         p.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -761,7 +770,7 @@ def build_parser():
         p.add_argument("--samples", type=number(1),
                        help="Cycles samples (default: the scene's own)")
         p.add_argument("--device", choices=("auto", "cpu", "gpu"), default="auto",
-                       help="auto takes a GPU when Cycles finds one (default: auto)")
+                       help="auto takes your GPU when Cycles can use it (default: auto)")
         p.add_argument("--threads", type=number(0), default=0, help="CPU threads, 0 for all")
 
     p = sub.add_parser("example", help="make a scene to try: a gold teapot that turns around")
@@ -771,12 +780,13 @@ def build_parser():
     p.add_argument("--resolution", default="640x360", help="default: 640x360")
     p.add_argument("--samples", type=number(1), default=32, help="default: 32")
     p.add_argument("--engine", default="CYCLES", help="save it for another engine, like eevee")
-    p.add_argument("--missing", action="store_true", help="also use a picture that does not exist")
+    p.add_argument("--missing", action="store_true", help="also use a texture that is gone")
     blender(p)
     p.set_defaults(func=cmd_example)
 
     p = sub.add_parser("check", help="read a scene, and say whether it is ready")
     p.add_argument("scenes", nargs="+", metavar="SCENE")
+    p.add_argument("--qubera", action="store_true", help="say what to do for a render on Qubera")
     common(p)
     p.set_defaults(func=cmd_check)
 
@@ -794,9 +804,10 @@ def build_parser():
                    help="folder for the frames and the film")
     render_settings(p)
     p.add_argument("--format", choices=("png", "exr"), default="png",
-                   help="exr gives frames only (default: png)")
+                   help="exr is for compositing, with 16 bits for each color "
+                        "(default: png)")
     p.add_argument("--allow-missing", action="store_true",
-                   help="render even when files are missing")
+                   help="render with the files that it finds")
     common(p)
     p.set_defaults(func=cmd_film)
 

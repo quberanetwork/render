@@ -1,4 +1,4 @@
-"""Runs the commands of the README in an empty folder, and compares what they print with the page.
+"""Runs the commands of the README in a copy of this folder, and compares what they print with it.
 
 The teapot is a small one here, so sizes and samples may differ, and so may times and versions.
 """
@@ -13,7 +13,6 @@ import tempfile
 import unittest
 
 from qubera_render import apps, cli
-from qubera_render.engines import ENGINES
 
 try:
     import pty
@@ -57,8 +56,6 @@ def page():
 
 def comparable(text):
     for pattern, stand_in in (
-            (r"  - (the scene was saved|pack saves) with Blender .*\n", ""),
-            (r"\(Blender .*?, saved with [\d.]+\)", "(Blender)"),
             (r"Blender [\d.]+( LTS)?", "Blender"),
             (r"(?m)^Machine   .*$", "Machine"),
             (r"\d+ x \d+", "SIZE"),
@@ -74,11 +71,12 @@ class ReadmeTest(unittest.TestCase):
     def test_every_command_prints_what_the_page_shows(self):
         shown = "".join(re.findall(r"```console\n(.*?)```", page(), re.S))
         steps = re.findall(r"^\$ (.*)\n((?:(?!\$ ).*\n)*)", shown, re.M)
-        self.assertEqual(len(steps), 8)
+        self.assertEqual(len(steps), 5)
         small = ["--resolution", "64x36", "--samples", "1"]
-        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as folder:
-            shutil.copytree(ROOT, os.path.join(folder, "render"),
-                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
+            folder = os.path.join(tmp, "render")
+            shutil.copytree(ROOT, folder, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            before = set(os.listdir(folder))
             in_terminal([sys.executable, "render", "example", "teapot.blend"] + small, folder)
             for line, expected in steps:
                 with self.subTest(command=line):
@@ -86,24 +84,25 @@ class ReadmeTest(unittest.TestCase):
                     self.assertEqual(command[:2], ["python3", "render"])
                     printed = in_terminal([sys.executable] + command[1:], folder)
                     self.assertEqual(comparable(printed), comparable(expected))
-            self.assertEqual(sorted(os.listdir(folder)), [
-                "draft.blend", "from-gltf", "packed", "render", "teapot", "teapot.blend",
-                "teapot.glb", "textures"])
+            self.assertEqual(sorted(set(os.listdir(folder)) - before), [
+                "from-gltf", "teapot", "teapot.blend", "teapot.glb", "textures"])
 
 
 @unittest.skipUnless(os.path.exists(README), "the image holds no README")
 class FactsTest(unittest.TestCase):
     def test_film_and_estimate_have_the_options_in_the_table(self):
         rows = re.findall(r"^\| `(--.+?)` \| (.*) \|$", page(), re.M)
-        self.assertEqual(len(rows), 7)
+        self.assertEqual(len(rows), 5)
         for option, text in rows:
-            for command in ("film",) if "Only for `film`" in text else ("film", "estimate"):
+            for command in ("film",) if "`film`" in text else ("film", "estimate"):
                 with self.subTest(command=command, option=option):
                     out = ["--out", "frames"] if command == "film" else []
                     cli.build_parser().parse_args([command, "a.blend"] + option.split() + out)
 
-    def test_number_of_engines(self):
-        self.assertIn("lists the %d engines it recognizes" % len(ENGINES), page())
+    def test_links_to_files(self):
+        for link in re.findall(r"\]\((?!https?:|#)([^)]+)\)", page()):
+            with self.subTest(link=link):
+                self.assertTrue(os.path.exists(os.path.join(ROOT, link)))
 
     def test_links_to_headings(self):
         text = page()

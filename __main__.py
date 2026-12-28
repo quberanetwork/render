@@ -1,8 +1,6 @@
-"""Runs the tool straight from this folder: python3 render check SCENE"""
+"""Runs the tool from the folder above this one: python3 render check SCENE"""
 
-import sys
+import os
+import runpy
 
-from qubera_render import cli
-
-cli.PROGRAM = "python3 render"
-sys.exit(cli.main())
+runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "render"))

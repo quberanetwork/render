@@ -50,7 +50,6 @@ jobs:
       - run: ${{ matrix.install }}
       - run: python -m unittest -v
       - name: Render the teapot, as the README says
-        working-directory: ..
         run: |
           python render example teapot.blend --frames 3
           python render check teapot.blend

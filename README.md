@@ -1,40 +1,43 @@
 # Render
 
-Render films from Blender on the command line, and from Maya, Houdini, 3ds Max, Unreal and other 3D programs through USD or FBX. It checks your scene first, tells you how long the film takes, and picks up where it stopped when your computer shuts down.
+Render films on the command line, from Blender scenes and from the USD and FBX files of Maya, Houdini, 3ds Max, Unreal and other 3D programs. It checks your scene first, tells you how long the film takes, and continues from the last finished frame after a stop.
 
-Try it on the Utah teapot, a famous test model in 3D graphics:
+![Gold teapot that turns around once](.github/images/teapot.webp)
+
+You need git, [Python](https://www.python.org/downloads/) 3.9 or newer, and [Blender](https://www.blender.org/download/) 5.2 or newer, which does the rendering. All three are free. On Windows, use `python` instead of `python3`.
+
+These lines get the tool, make a scene with the Utah teapot, and render it:
 
 ```sh
 git clone https://github.com/quberanetwork/render
+cd render
 python3 render example teapot.blend
 python3 render film teapot.blend --out teapot
 ```
 
-You need [Blender](https://www.blender.org/download/) 5.2 or newer, which is free and renders every scene here, and [Python](https://www.python.org/downloads/) 3.9 or newer. On Windows, write `python` for `python3`. When it cannot find your Blender, put the path in the variable `BLENDER`.
-
-<img alt="Gold teapot that turns around once" src=".github/images/teapot.webp" width="100%">
-
 ```console
 $ python3 render film teapot.blend --out teapot
 Scene     teapot.blend, 24 frames of 640 x 360 with 32 samples
-Machine   Apple M5 Max
+Machine   Apple M5 Max with Blender 5.2.3
 Frames    ━━━━━━━━━━━━━━━━━━━━  24 of 24 in 20s
 Film      teapot/film.mp4
 ```
 
-The film has no sound. Every frame is in the folder too. When your computer stops halfway, run the same line again: it keeps the finished frames and renders the others.
+The folder also has every frame as a PNG. After a stop, run the same command again: it keeps the finished frames and renders the rest.
+
+For a Blender scene of your own, choose Cycles as the engine in Render Properties.
 
 <h2></h2>
 
 ### Scenes from other programs
 
-Save the scene as USD or FBX in your own program, with its animation, cameras, lights and textures. Then use that file in every command on this page:
+Export your scene as USD or FBX, with its animation, cameras, lights and textures. Then render that file. You can drag it into the terminal to fill in its path:
 
 ```sh
 python3 render film robot.usd --out robot
 ```
 
-| Program | How to save the scene |
+| Program | How to export the scene |
 | :-- | :-- |
 | Maya | **File > Export All**, with `USD Export` or `FBX export` as the file type |
 | 3ds Max | **File > Export > Export**, with `USD` or `FBX` as the file type |
@@ -43,15 +46,18 @@ python3 render film robot.usd --out robot
 
 | File | What comes along |
 | :-- | :-- |
-| `.blend` | Everything in the scene |
-| `.usd` `.usda` `.usdc` `.usdz` | Shapes, movement, skeletons, materials and their pictures, cameras and lights |
-| `.fbx` | The same, with plain materials |
-| `.glb` `.gltf` | Shapes, movement, skeletons, materials and their pictures, cameras |
+| `.usd` `.usda` `.usdc` `.usdz` `.glb` `.gltf` | Shapes, animation, skeletons, cameras, lights, materials and textures |
+| `.fbx` | Shapes, animation, skeletons, cameras, lights, colors and textures |
 | `.abc` | Shapes and cameras with all their movement, like cloth and water |
+| `.obj` `.ply` `.stl` | A model that stands still |
 
-A model that stands still can also be an `.obj`, `.ply` or `.stl` file. Keep the pictures where your program put them, or save one file with everything inside: a `.usdz`, a `.glb`, or an FBX with embedded media.
+A model on its own gets a camera that shows all of it, and soft studio light.
 
-When the file has no camera or no light, `film` adds a camera that shows the whole model, and soft light from a studio. `check` tells you what it found, what it adds and what stayed behind:
+<h2></h2>
+
+### Check a scene
+
+`check` shows what is in a scene, what the tool adds, and what to fix before you render:
 
 ```console
 $ python3 render example teapot.glb
@@ -59,64 +65,31 @@ Saved teapot.glb, a gold teapot that turns around in 24 frames
 $ python3 render check teapot.glb
 teapot.glb
   Scene       teapot.glb (glTF from Blender 5.2, opened with Blender 5.2.3 LTS)
-  Contents    2 shapes, 2 materials, 1 picture, 1 camera
+  Contents    2 shapes, 2 materials, 1 texture, 1 camera
   Size        40 x 40 x 3.15 m
   Engine      Cycles (Blender)
   Frames      1-24, 24 frames at 24 fps
   Resolution  1920 x 1080
   Samples     256, adaptive (noise threshold 0.02), denoised
   Camera      Camera
-  Files       0 used, 0 missing
+  Files       everything is inside
   Added       soft light from a studio
 
   Ready to render.
-
-  Not ready for Qubera:
-  - run pack first, to make a .blend of it
 ```
 
-<h2></h2>
-
-### Check a scene
-
-`check` opens a scene the way a render does, and tells you what is still missing. The scripts in a scene stay off:
-
-```console
-$ python3 render example draft.blend --engine eevee --missing
-Saved draft.blend, a gold teapot that turns around in 24 frames
-$ python3 render check draft.blend
-draft.blend
-  Scene       draft.blend (Blender 5.2.3 LTS, saved with 5.2)
-  Engine      EEVEE (Blender)
-  Frames      1-24, 24 frames at 24 fps
-  Resolution  640 x 360
-  Samples     64
-  Camera      Camera
-  Files       2 used, 1 missing, 0 packed
-              missing: textures/missing.png
-
-  Not ready:
-  - the scene uses EEVEE, so choose Cycles in Render Properties
-  - 1 file missing
-
-  Not ready for Qubera either:
-  - 1 file is outside the .blend, so run pack first
-```
-
-The last part is only for a render [on Qubera](#on-qubera).
-
-`check` reads the engine from the `.blend` file itself, also when its add-on is not on your computer. `python3 render engines` lists the 16 engines it recognizes.
+It gives the path of every missing texture, and it names the engine that a Blender scene uses, from a list of [16 engines](docs/engine-ids.md).
 
 <h2></h2>
 
 ### Time a film
 
-`estimate` renders three frames, from the start, the middle and the end, and works out the rest:
+`estimate` renders the first, the middle and the last frame, and works out the rest:
 
 ```console
 $ python3 render estimate teapot.blend
 Scene     teapot.blend, 24 frames of 640 x 360 with 32 samples
-Machine   Apple M5 Max
+Machine   Apple M5 Max with Blender 5.2.3
 Frames    ━━━━━━━━━━━━━━━━━━━━  3 of 3 in 4s
 Time      0.87s for each frame, and 1.29s for the first one
 Film      about 21s for 24 frames
@@ -126,69 +99,48 @@ Film      about 21s for 24 frames
 
 ### Choose what to render
 
-`film` and `estimate` take the settings from your scene, unless you give others:
+`film` and `estimate` take the settings of the scene. These options change them for one render, and `python3 render film --help` shows all of them:
 
 | Option | What it does |
 | :-- | :-- |
-| `--frames 1-48` | Part of the film, or a few frames: `1,5,10-20`. One frame gives a picture, and no film |
-| `--resolution 1080` | `720`, `1080`, `1440`, `2160`, or a size like `1280x720`. A film rounds an odd side down |
-| `--samples 256` | More samples leave less grain, and take longer |
+| `--frames 1-48` | Part of the film, or a few frames: `1,5,10-20`. One frame gives a picture |
+| `--resolution 1080` | `720`, `1080`, `1440` or `2160` for widescreen, or a width and height, like `1080x1920` |
+| `--samples 256` | More samples give a cleaner picture, and take longer |
 | `--camera Side` | Another camera in the scene, by its name |
-| `--device cpu` | `cpu` or `gpu`. Without it, a GPU does the work when Cycles can use yours |
-| `--format exr` | Only for `film`: frames with 16 bits for each color and no film, to go on with in your own program |
-| `--allow-missing` | Only for `film`: render it although files are missing |
-
-The film on this page has 120 frames of 1280 x 720 with 64 samples.
+| `--format exr` | `film` saves 16-bit EXR frames for compositing |
 
 <h2></h2>
 
-### Put everything in one file
+### Put a scene in one file
 
-`pack` makes one `.blend` of your scene with everything it uses inside. It leaves your own file as it is:
+`pack` saves a copy of your scene as one `.blend`, with its textures, fonts and sounds inside:
 
 ```console
-$ python3 render pack teapot.blend --out packed
-Packed 1 file into packed/teapot.blend
 $ python3 render pack teapot.glb --out from-gltf
 Packed teapot.glb into from-gltf/teapot.blend
   added: soft light from a studio
 ```
 
-In a `.blend` from another program, the movement is inside too, so it renders the same on another computer. Image sequences, movies, volumes and caches stay outside a `.blend` file. When your Blender scene has them, `pack` lists them.
+Image sequences, movies, volumes and caches stay in their own folder, and `pack` lists them.
 
 <h2></h2>
 
 ### On a server
 
-The [Dockerfile](Dockerfile) puts Blender 5.2 LTS and this tool in one image, for Linux on x86-64. It renders without a screen and without internet:
+The [Dockerfile](Dockerfile) puts Blender 5.2 LTS and this tool in one image, for Linux on x86-64. Its first lines show how to build and run it.
 
-```sh
-docker build -t qubera-render render
-docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" qubera-render film teapot.blend --out teapot
-```
+With `--json`, `check`, `estimate`, `film` and `pack` print their answer as JSON, and `check` ends with exit code 0 when every scene is ready. `film` saves the time and the SHA-256 of every frame in `manifest.json`.
+
+`pip install .` adds the tool as the command `qubera-render`.
 
 <h2></h2>
 
 ### On Qubera
 
-[Qubera](https://qubera.network) is a decentralized compute network. It renders Blender scenes with Cycles, from one `.blend` file of at most 25 MB with everything inside, saved in Blender 5.2 or older. `pack` makes that file, also from USD, FBX, glTF and Alembic, and `check` tells you whether it fits.
-
-<h2></h2>
-
-### In your own program
-
-With `--json`, every command except `example` prints its answer as JSON. `check` ends with exit code 0 when every scene is ready to render on your computer, 1 when one is not, and 2 when it cannot read a scene. In its JSON, `ready` is about your computer, and `ready_for_qubera` about Qubera. `film` writes `manifest.json`, with the time and the SHA-256 fingerprint of every frame.
-
-`pip install ./render` installs the same tool as the command `qubera-render`.
-
-<h2></h2>
-
-### Tests
-
-`python3 -m unittest` in this folder makes its own scenes, and renders them with Blender when it finds it. [docs/engine-ids.md](docs/engine-ids.md) tells where the ID of each engine comes from.
+[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It takes one `.blend` file of up to 2 GB, saved with Blender 5.2 or older. `pack` in Blender 5.2 makes that file from the scenes on this page, and `check --qubera` tells you when it is ready to send.
 
 <h2></h2>
 
 ### License
 
-[GPL-3.0 or later](LICENSE). The Qubera name and logo are not part of it.
+© 2026 Qubera. Licensed under the [GNU General Public License](LICENSE), version 3 or later.

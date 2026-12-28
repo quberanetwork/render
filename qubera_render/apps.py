@@ -4,6 +4,8 @@ import collections
 import glob
 import json
 import os
+import plistlib
+import re
 import shutil
 import signal
 import subprocess
@@ -13,6 +15,7 @@ import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBES = os.path.join(HERE, "probes")
+OLDEST = (5, 2)  # the first Blender that this tool works with
 
 # What a scene file is, by its ending. The ones that are not from Blender become a .blend first.
 KINDS = {
@@ -56,8 +59,20 @@ def _find(name, flag, explicit, variable, command, usual_places):
                    % (name, flag, variable))
 
 
+def _version_of(program):
+    """[5, 2, 3]. A Mac keeps it in the app, and on Windows it is in the name of the folder."""
+    folder = os.path.dirname(program)
+    try:
+        with open(os.path.join(os.path.dirname(folder), "Info.plist"), "rb") as f:
+            text = plistlib.load(f)["CFBundleShortVersionString"]
+    except (OSError, KeyError, ValueError, plistlib.InvalidFileException):
+        text = os.path.basename(folder)
+    return [int(part) for part in re.findall(r"\d+", text)]
+
+
 def _newest_first(*patterns):
-    return [path for pattern in patterns for path in sorted(glob.glob(pattern), reverse=True)]
+    found = [path for pattern in patterns for path in glob.glob(pattern)]
+    return sorted(found, key=_version_of, reverse=True)
 
 
 def find_blender(explicit=None):
@@ -88,7 +103,7 @@ def write_json(path, data):
 
 def _run(cmd, on_line=None, timeout=None):
     """Run CMD until it ends. Return its exit code and the last lines it printed."""
-    tail = collections.deque(maxlen=20)
+    tail, old = collections.deque(maxlen=20), None
     proc = subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, errors="replace", start_new_session=True,
@@ -105,7 +120,9 @@ def _run(cmd, on_line=None, timeout=None):
     try:
         for line in proc.stdout:
             tail.append(line.rstrip())
-            if on_line is not None and line.startswith("QR-"):
+            if line.startswith("QR-OLD "):
+                old = line.split()[1]
+            elif on_line is not None and line.startswith("QR-"):
                 on_line(line.strip())
         code = proc.wait()
     finally:
@@ -118,6 +135,9 @@ def _run(cmd, on_line=None, timeout=None):
     if late.is_set():
         raise AppError("the app did not finish within %d second%s"
                        % (timeout, "" if timeout == 1 else "s"))
+    if old:
+        raise AppError("this is Blender %s, so install %d.%d or newer, or add --blender and the "
+                       "path of a newer one" % ((old,) + OLDEST))
     return code, "\n  ".join(tail)
 
 
@@ -159,7 +179,9 @@ def _run_probe(cmd, options, result, on_line=None, timeout=None):
 
 def _blender(blender, script, scene=None):
     """The command that runs SCRIPT in Blender, with add-ons off and the scripts in a scene off.
-    The arguments of the script come after it."""
+    The arguments of the script come after it. An old Blender says so and stops."""
+    old = ("import bpy, os; now = bpy.app.version; now < %r and "
+           "(print('QR-OLD %%d.%%d' %% now[:2], flush=True), os._exit(4))" % (OLDEST,))
     return [
         blender,
         "--background",
@@ -167,6 +189,7 @@ def _blender(blender, script, scene=None):
         "-noaudio",
         "--disable-autoexec",
         "--python-exit-code", "3",
+        "--python-expr", old,
         *([scene] if scene else []),
         "--python", script,
         "--",

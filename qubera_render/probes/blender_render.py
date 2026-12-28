@@ -106,7 +106,7 @@ def main():
         return
     wrong = o.get("camera") and _blender.use_camera(scene, o["camera"])
     if wrong or scene.camera is None:
-        refuse(wrong or "the scene has no active camera")
+        refuse(wrong or "the scene needs an active camera")
         return
 
     render = scene.render
@@ -158,7 +158,8 @@ def main():
     if o.get("source"):
         manifest["source"] = o["source"]
     _blender.write(out, manifest)
-    print("QR-DEVICE " + json.dumps(device), flush=True)
+    print("QR-DEVICE " + json.dumps(dict(device, blender=bpy.app.version_string.split()[0])),
+          flush=True)
     started = time.perf_counter()
     for frame in o["frames"]:
         if frame in finished:

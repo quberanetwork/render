@@ -41,7 +41,7 @@ def info(files=(), **changes):
         "app_version": "5.2.3",
         "saved_with": "5.2",
         "file": "/scenes/shot.blend",
-        "file_size": 25 * 2 ** 20,
+        "file_size": 2 * 2 ** 30,
         "active_scene": "Scene",
         "scenes": [scene(**changes)],
         "files": list(files),
@@ -93,19 +93,20 @@ class ParseTest(unittest.TestCase):
 
 
 class ProgressTest(unittest.TestCase):
-    def follow(self, terminal, total=4, done=1):
+    def follow(self, terminal, total=4, done=1, seconds=None):
         out = io.StringIO()
         out.isatty = lambda: terminal
         with contextlib.redirect_stdout(out):
             progress = cli.Progress(total, done)
-            progress('QR-DEVICE {"type": "METAL", "names": ["Apple M5 Max (GPU - 40 cores)"]}')
-            for frame in range(done + 1, total + 1):
-                progress("QR-FRAME %d 1.250" % frame)
+            progress('QR-DEVICE {"type": "METAL", "names": ["Apple M5 Max (GPU - 40 cores)"], '
+                     '"blender": "5.2.3"}')
+            for number, frame in enumerate(range(done + 1, total + 1)):
+                progress("QR-FRAME %d %s" % (frame, seconds[number] if seconds else "1.250"))
         return out.getvalue()
 
     def test_log(self):
         self.assertEqual(self.follow(terminal=False).splitlines(), [
-            "Machine   Apple M5 Max", "Frame     2 in 1.2s", "Frame     3 in 1.2s",
+            "Machine   Apple M5 Max with Blender 5.2.3", "Frame     2 in 1.2s", "Frame     3 in 1.2s",
             "Frame     4 in 1.2s"])
 
     def test_terminal(self):
@@ -113,8 +114,20 @@ class ProgressTest(unittest.TestCase):
         last = text.split("\r")
         self.assertEqual(len(last), 4)
         self.assertIn("\u2501" * 5 + "\u2500" * 15 + "  1 of 4", last[0])
-        self.assertRegex(last[1], "2 of 4, about 0s to go")
+        self.assertTrue(last[1].endswith("2 of 4"))
+        self.assertTrue(last[2].endswith("3 of 4, about 1s to go"))
         self.assertRegex(last[-1], "^Frames    " + "\u2501" * 20 + "  4 of 4 in 0s\n$")
+
+    def test_the_time_to_go_leaves_out_the_first_frame(self):
+        text = self.follow(terminal=True, total=11, done=0, seconds=[60] + [2] * 5 + [5] * 5)
+        self.assertIn("2 of 11, about 18s to go", text)
+        self.assertIn("6 of 11, about 10s to go", text)
+
+    def test_device(self):
+        for names, text in ((["AMD Radeon Pro W7900 (HIP)"] * 2, "AMD Radeon Pro W7900"),
+                            ([], "CPU")):
+            device = {"type": "CPU", "names": names, "blender": "5.2.6"}
+            self.assertEqual(cli.describe_device(device), text + " with Blender 5.2.6")
 
 
 class FinishedTest(unittest.TestCase):
@@ -218,7 +231,7 @@ class ReviewTest(unittest.TestCase):
     def test_missing_file_and_camera(self):
         files = [file("a.png", exists=False), file("b.png")]
         r = cli.review(info(files=files, camera=None))["review"]
-        self.assertEqual(r["problems"], ["the scene has no active camera", "1 file missing"])
+        self.assertEqual(r["problems"], ["the scene needs an active camera", "1 file is missing"])
 
     def test_scene_from_a_newer_blender(self):
         data = info()
@@ -237,40 +250,51 @@ class ReviewTest(unittest.TestCase):
                 ({"files": wall}, "1 image sequence stays outside the .blend"),
                 ({"files": [file("a.vdb", "volume"), file("b.vdb", "volume")]},
                  "2 volumes stay outside the .blend"),
-                ({"file_size": 31 * 2 ** 20}, "the .blend is 31 MB, and 25 MB is the most"),
-                ({"file_size": 25 * 2 ** 20 + 1}, "the .blend is 25.1 MB, and 25 MB is the most"),
-                ({"saved_with": "4.5"}, None), ({"saved_with": "6.0"},
-                 "the scene was saved with Blender 6.0, and Qubera renders with 5.2")):
+                ({"file_size": 3 * 2 ** 30}, "the .blend is 3 GB, and Qubera takes up to 2 GB"),
+                ({"file_size": 2 * 2 ** 30 + 1},
+                 "the .blend is 2.1 GB, and Qubera takes up to 2 GB"),
+                ({"saved_with": "4.5"}, None),
+                ({"saved_with": "6.0"}, "save it with Blender 5.2, the one that Qubera uses")):
             with self.subTest(problem=problem):
                 r = cli.review(dict(info(), **changes))["review"]
                 self.assertEqual((r["ready"], r["problems"], r["notes"]), (True, [], []))
                 self.assertEqual(r["ready_for_qubera"], problem is None)
                 self.assertEqual(r["problems_for_qubera"], [problem] if problem else [])
 
-    def test_the_verdict_for_qubera_is_apart(self):
+    def test_the_verdict_is_for_here_or_for_qubera(self):
         engine = "the scene uses EEVEE, so choose Cycles in Render Properties"
         outside = "1 file is outside the .blend, so run pack first"
-        for data, expected in (
-                (info(), ["Ready to render.", "", "Ready for Qubera."]),
-                (info(files=[file("a.png")]),
-                 ["Ready to render.", "", "Not ready for Qubera:", "- " + outside]),
+        for data, here, there in (
+                (info(), ["Ready to render."], ["Ready to render on Qubera."]),
+                (info(files=[file("a.png")]), ["Ready to render."],
+                 ["Fix this first:", "- " + outside]),
                 (info(files=[file("a.png")], engine_id="BLENDER_EEVEE"),
-                 ["Not ready:", "- " + engine, "", "Not ready for Qubera either:", "- " + outside]),
-                (info(engine_id="BLENDER_EEVEE"),
-                 ["Not ready:", "- " + engine, "", "Not ready for Qubera either."])):
-            with self.subTest(expected=expected):
-                self.assertEqual(self.printed(data)[-len(expected):], expected)
-        self.assertEqual(cli.review(data)["review"]["problems_for_qubera"], [engine])
+                 ["Fix this first:", "- " + engine],
+                 ["Fix this first:", "- " + engine, "- " + outside]),
+                (info(frames=2001), ["Ready to render."], [
+                    "Ready to render on Qubera.", "Note: Qubera renders up to 1,000 frames in one "
+                    "task, so send this film in 3 parts"])):
+            with self.subTest(here=here, there=there):
+                self.assertEqual(self.printed(data)[-len(here) - 1:], [""] + here)
+                self.assertEqual(self.printed(data, qubera=True)[-len(there) - 1:], [""] + there)
 
     def test_a_long_list_of_missing_files(self):
         lines = self.printed(info(files=[file("%d.png" % n, exists=False) for n in range(12)]))
         self.assertEqual(sum("missing: " in line for line in lines), 10)
         self.assertIn("and 2 more", lines)
 
-    def printed(self, data):
+    def test_files(self):
+        for files, line in (((), "Files       everything is inside"),
+                            ([file("a.png"), file("b.png")], "Files       2 used"),
+                            ([file("a.png"), file("b.png", exists=False)],
+                             "Files       2 used, 1 missing")):
+            with self.subTest(line=line):
+                self.assertIn(line, self.printed(info(files=files)))
+
+    def printed(self, data, **options):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            cli.print_check(cli.review(data))
+            cli.print_check(cli.review(data), **options)
         return [line.strip() for line in out.getvalue().splitlines()]
 
     def test_the_dockerfile_has_the_blender_of_qubera(self):
@@ -297,16 +321,17 @@ class ReviewTest(unittest.TestCase):
                   "notes": ["it has 2 cameras"],
                   "counts": {"meshes": 2, "materials": 1, "images": 0, "cameras": 1, "lights": 3}}
         data = dict(info(files=[file("a.png")]), source=source, file="/scenes/shot.usdz",
-                    blend_size=31 * 2 ** 20, file_size=2 ** 20)
+                    blend_size=3 * 2 ** 30, file_size=2 ** 20, saved_with="5.3")
         lines = self.printed(data)
         for line in ("Scene       shot.usdz (USD from Maya 2025, opened with Blender 5.2.3)",
-                     "Contents    2 shapes, 1 material, 1 camera, 3 lamps",
-                     "Files       1 used, 0 missing", "Added       a camera",
-                     "Left out    picture 0.png", "and 2 more", "Ready to render.",
-                     "Note: it has 2 cameras", "- run pack first, to make a .blend of it",
-                     "- the .blend is 31 MB, and 25 MB is the most"):
+                     "Contents    2 shapes, 1 material, 1 camera, 3 lights",
+                     "Files       1 used", "Added       a camera", "Left out    picture 0.png",
+                     "and 2 more", "Ready to render.", "Note: it has 2 cameras"):
             self.assertIn(line, lines)
-        self.assertEqual(len(data["review"]["problems_for_qubera"]), 2)
+        self.assertEqual(data["review"]["problems_for_qubera"], [
+            "run pack first, because Qubera renders a .blend file",
+            "the .blend is 3 GB, and Qubera takes up to 2 GB",
+            "pack it with Blender 5.2, the one that Qubera uses"])
         source.update(program=None, program_version=None)
         self.assertIn("(USD, opened with Blender 5.2.3)", self.printed(data)[0])
 

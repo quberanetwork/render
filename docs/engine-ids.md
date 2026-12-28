@@ -1,8 +1,8 @@
 # Engine IDs
 
 Every Blender scene saves the ID of its render engine, in `scene.render.engine`. `check` reads that
-ID from the file, so it also recognizes engines that are not on your computer. This page tells where
-each ID in [`engines.py`](../qubera_render/engines.py) comes from.
+ID from the file itself, also when the engine comes from an add-on. This page tells where each ID in
+[`engines.py`](../qubera_render/engines.py) comes from.
 
 | ID | Engine | Source |
 | --- | --- | --- |
