@@ -116,6 +116,7 @@ for frame in frames:
     scene.frame_set(frame)
     graph = bpy.context.evaluated_depsgraph_get()
     state = {"shapes": {}, "clouds": {}, "lamps": {}, "colors": {}, "paints": {}, "shifts": {},
+             "relief": {},
              "hidden": sorted(thing.name for thing in scene.objects if thing.hide_render)}
     for shown in graph.object_instances:
         thing = shown.object
@@ -148,13 +149,16 @@ for frame in frames:
         if node.bl_idname in ("ShaderNodeBackground", "ShaderNodeMapping")]
     for material in bpy.data.materials:
         tree = material.evaluated_get(graph).node_tree
+        state["relief"][material.name] = {
+            link.to_socket.name: round(link.from_node.inputs["Distance"].default_value, 6)
+            for link in tree.links if link.from_node.bl_idname == "ShaderNodeBump"}
         for node in tree.nodes:
             if node.bl_idname == "ShaderNodeBsdfPrincipled":
                 state["colors"][material.name] = {name: (
                     "picture" if node.inputs[name].is_linked else
                     list(value) if hasattr(value, "__len__") else value) for name in (
                         "Base Color", "Metallic", "Roughness", "Emission Color",
-                        "Transmission Weight", "Alpha", "Emission Strength") for value in [
+                        "Transmission Weight", "Alpha", "Emission Strength", "Coat Tint") for value in [
                             node.inputs[name].default_value]}
             elif node.bl_idname == "ShaderNodeMapping":
                 state["shifts"][material.name] = [*node.inputs["Location"].default_value[:2],
@@ -162,6 +166,7 @@ for frame in frames:
                                                   *node.inputs["Scale"].default_value[:2]]
     found.append(state)
 facts = {"states": found, "size": [scene.render.resolution_x, scene.render.resolution_y],
+         "view": scene.view_settings.view_transform,
          "world": [node.bl_idname for node in scene.world.node_tree.nodes] if scene.world else None,
          "faint": scene.eevee.light_threshold,
          "loose": len(bpy.data.cache_files) + len(bpy.data.libraries) + sum(
@@ -1088,6 +1093,27 @@ class ConvertTest(unittest.TestCase):
         for (x, y), wanted in NOISE.items():
             self.assertAlmostEqual(found["FlatNoise"][y][x][0], wanted, 2)
 
+    def test_relief_and_varnish_from_houdini(self):
+        """A bump from Houdini has a height in the units of the scene, and a varnish of its own."""
+        text = usd("\n    def HoudiniLayerInfo \"HoudiniLayerInfo\" {}" + flat("Wood") + pattern(
+            "Wood", color=("ND_constant_color3", {"color3f inputs:value": "(0.5, 0.2, 0.1)"}),
+            grain=("ND_noise3d_float", {"float inputs:amplitude": "0.002"}),
+            low=("ND_bump_vector3", {"float inputs:height": "<grain", "float inputs:scale": "3"}),
+            high=("ND_bump_vector3", {"float inputs:height": "<grain"})).replace(
+                "            token outputs:out", """            vector3f inputs:normal.connect = </World/Wood/low.outputs:out>
+            vector3f inputs:coat_normal.connect = </World/Wood/high.outputs:out>
+            float inputs:coat = 0.5
+            color3f inputs:coat_color = (0.9, 0.6, 0.3)
+            token outputs:out""", 1), end=1)
+        for name, unit in (("meters", 1), ("centimeters", 0.01)):
+            with self.subTest(name=name):
+                _, found = self.scene(name + ".usda", text.replace(
+                    "metersPerUnit = 1", "metersPerUnit = %g" % unit))
+                state = found["states"][0]
+                self.assertEqual(state["relief"]["Wood"], {"Normal": 3 * unit, "Coat Normal": unit})
+                for here, there in zip(state["colors"]["Wood"]["Coat Tint"], (0.9, 0.6, 0.3)):
+                    self.assertAlmostEqual(here, there, 4)
+
     def test_textures_in_tiles(self):
         """A texture in tiles comes along with all of them, also when a file names only the first.
         A tile that is not there is gray."""
@@ -1137,9 +1163,11 @@ class ConvertTest(unittest.TestCase):
                 report, found = self.scene("sky/%s.usda" % name, usd(box() + """
     def DomeLight "Sky"
     {
-        float inputs:intensity = 1.5
+        float inputs:intensity = 6
+        float inputs:exposure = -2
         %s
     }""" % line, end=1))
+                self.assertEqual(found["states"][0]["sky"][0], 1.5)
                 self.assertEqual("ShaderNodeTexEnvironment" in found["world"], name == "sky")
                 self.assertFalse(any("light" in text for text in report["added"]), report["added"])
 
@@ -1222,6 +1250,7 @@ class ConvertTest(unittest.TestCase):
                 for here, there in zip(found["states"][0]["colors"]["Look"]["Base Color"], wanted):
                     self.assertAlmostEqual(here, there, 3)
                 self.assertEqual(any("ACEScg" in text for text in report["notes"]), said)
+                self.assertEqual(found["view"], "ACES 1.3" if said else "Khronos PBR Neutral")
 
     def test_a_lamp_with_a_color(self):
         """Blue light looks dark, and it is as much light as white light."""

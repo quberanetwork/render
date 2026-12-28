@@ -53,7 +53,7 @@ PICTURES = {
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".hdr", ".tga", ".bmp", ".webp", ".psd",
     ".dds", ".jp2", ".tx", ".gif", ".sgi", ".rgb", ".cin", ".dpx",
 }
-VERSION = 8
+VERSION = 9
 MAX_BYTES = 4 * 2 ** 30  # of a scene with everything beside it
 MAX_FILES = 20000
 MAX_FRAMES = 100000
@@ -89,6 +89,7 @@ class Report:
         self.wanted = None  # the name of the animation that was asked for
         self.film = None  # the width and height that were asked for
         self.quick = False  # only a look at the file, without a .blend
+        self.space = None  # the colors that the program worked in, when they are not Blender's
         self.files, self.added, self.lost, self.notes = [], [], [], []
         self.pictures, self.places, self.raised = {}, [], []
 
@@ -2412,6 +2413,7 @@ def usd_color_spaces(layer, report):
             if spec.name == "primvars:displayColor" and spec.default and len(spec.default) >= 24:
                 whole = whole or card_says(spec.default)
         card = whole is not None
+    report.space = whole
     for spec in listed:
         said = spec.GetInfo("colorSpace") if spec.HasInfo("colorSpace") else ""
         space, above = color_space(said) if said else None, spec.path.GetPrimPath()
@@ -2765,6 +2767,8 @@ def usd_more(material, shader, report=None):
         elif name in ("specular", "specularweight") and isinstance(value, (int, float)) and (
                 0 <= value < 1 and "disney" not in str(shader.GetIdAttr().Get())):
             shine["Specular IOR Level"] = value / 2, None
+        elif name == "coatcolor" and hasattr(value, "__len__") and not picture:
+            shine["Coat Tint"] = (*value, 1.0), None
     if report and any(output.GetBaseName().split(":")[-1] == "displacement"
                       and output.HasConnectedSource() for output in material.GetOutputs()):
         report.raised.append(material.GetPrim().GetName())
@@ -2873,10 +2877,10 @@ def usd_settings(shader):
 def usd_woven(surface):
     """The settings of a MaterialX surface that come from a pattern: (setting, its weight, where
     it goes in Blender)."""
-    entries = {}
+    entries, coat = {}, {"coatnormal": "Coat Normal", "geometrycoatnormal": "Coat Normal"}
     for entry in surface.GetInputs():
         name = simple(entry.GetBaseName())
-        entries.setdefault(SHADER_KEYS.get(name) or MORE.get(name), entry)
+        entries.setdefault(SHADER_KEYS.get(name) or MORE.get(name) or coat.get(name), entry)
     found = []
     for key, entry in entries.items():
         socket, weight = SOCKETS.get(key, key), entries.get("%s_weight" % key)
@@ -3311,6 +3315,12 @@ class Pattern:
             found = [parts[LETTERS[letter]] if letter in LETTERS else float(letter != "0")
                      for letter in letters[:3]]
             return found[0] if len(found) == 1 else self.join(*found)
+        if name == "bump" and self.report.facts["program"] == "Houdini":  # a height in the scene
+            scale, unit = value("scale", 1.0), self.report.facts["meters_per_unit"] or 1.0
+            return self.node("ShaderNodeBump", {  # as wide as a pixel, or fine lines are a blur
+                "Height": value("height", 0.0), "Strength": 1.0, "Filter Width": 1.0,
+                "Distance": self.math("MULTIPLY", scale, unit) if is_socket(scale) else
+                as_one(scale) * unit})
         if name == "heighttonormal":  # a bump is made where it is used
             return "bump", value("in", 0.0), value("scale", 1.0)
         if name == "normalmap":
@@ -3616,12 +3626,12 @@ def usd_sky(stage, domes, frames):
                 dome.RemoveProperty(name)
         place.AddTransformOp().Set(Gf.Matrix4d(first))
         place.SetResetXformStack(True)
-    if max(power) > min(power):
-        for name in ("intensity", "exposure"):
-            value = dome.GetAttribute("inputs:" + name).Get(frames[0])
-            if value is not None:
-                dome.GetAttribute("inputs:" + name).Clear()
-                dome.GetAttribute("inputs:" + name).Set(value)
+    for name in ("intensity", "exposure"):  # Blender only reads the first of these two
+        if dome.GetAttribute("inputs:" + name).HasAuthoredValue():
+            dome.GetAttribute("inputs:" + name).Clear()
+    dome.GetAttribute("inputs:intensity").Set(power[0])
+    if not dome.GetAttribute("inputs:color").HasAuthoredValue():  # Blender makes that dark gray
+        dome.GetAttribute("inputs:color").Set(Gf.Vec3f(1))
     return (None if still else turns), (power if max(power) > min(power) and power[0] else None)
 
 
@@ -5437,6 +5447,11 @@ def convert(options, report, work):
     else:
         span = import_mesh(path, folder, work, report, scene, kind)
     scene = bpy.context.scene  # an importer may have started again
+    if report.space == "ACEScg":  # who works in it chose the light and the colors in this view
+        try:
+            scene.view_settings.view_transform = "ACES 1.3"
+        except TypeError:
+            pass
     if not any(owner.type in SHAPES for owner in scene.objects):
         raise Refuse(NO_SHAPE, "no_shapes")
     free_forms()
