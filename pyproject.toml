@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "qubera-render"
 version = "0.1.0"
-description = "Check, pack, time and render 3D scenes from the command line."
+description = "Checks, packs and renders 3D scenes from Blender on the command line"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]

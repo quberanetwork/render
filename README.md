@@ -1,13 +1,8 @@
-<p>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/images/cover-dark.webp">
-  <img alt="Teapot, half of it drawn in thin gold lines and half finished in gold" src=".github/images/cover-light.webp" width="100%">
-</picture>
-</p>
-
 # Render
 
-Check a Blender scene, see how long its film takes, and render it, from the command line. Try it on the Utah teapot, which everyone in 3D knows, here in gold:
+Render Blender films from the command line. It checks your scene first, tells you how long the film takes, and picks up where it stopped when your computer shuts down.
+
+Try it on the Utah teapot, a famous test model in 3D graphics:
 
 ```sh
 git clone https://github.com/quberanetwork/render
