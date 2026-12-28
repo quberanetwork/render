@@ -19,6 +19,11 @@ import _blender  # noqa: E402
 GPU_TYPES = ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL")
 
 
+def usable(device, kind):
+    # The graphics card of a virtual Mac has the name "Apple Paravirtual device". Cycles never finishes a frame on it.
+    return device.type == kind and "Paravirtual" not in device.name
+
+
 def use_cpu(scene, prefs):
     scene.cycles.device = "CPU"
     prefs.refresh_devices()
@@ -35,10 +40,10 @@ def pick_device(scene, wanted):
         except TypeError:
             continue
         prefs.refresh_devices()
-        devices = [d for d in prefs.devices if d.type == kind]
+        devices = [d for d in prefs.devices if usable(d, kind)]
         if devices:
             for d in prefs.devices:
-                d.use = d.type == kind
+                d.use = usable(d, kind)
             scene.cycles.device = "GPU"
             return {"type": kind, "names": [d.name for d in devices]}
     if wanted == "gpu":
