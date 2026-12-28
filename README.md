@@ -146,4 +146,4 @@ With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends w
 
 ### License
 
-© 2026 Qubera. This tool has the same license as Blender: the [GNU GPL, version 3 or later](LICENSE). If you share software that contains this code, share its source too, under the same license. Your films stay yours.
+© 2026 Qubera. Licensed under the [GNU General Public License](LICENSE), version 3 or later.
