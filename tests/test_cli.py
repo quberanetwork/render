@@ -169,7 +169,8 @@ class EarlierRenderTest(unittest.TestCase):
             apps.write_json(os.path.join(self.dir, name), {})
         with self.assertRaisesRegex(
                 apps.AppError, r"already has 1 frame of robot\.usd at 1920 x 1080 with 256 "
-                "samples, and this render is different. Choose another folder, or add --replace"):
+                "samples, and this render is different. Choose another folder, or add --replace to "
+                "delete it first"):
             cli.make_room(self.dir, earlier, replace=False)
         self.assertEqual(len(os.listdir(self.dir)), 4)
         cli.make_room(self.dir, earlier, replace=True)
@@ -276,7 +277,10 @@ class NameTest(unittest.TestCase):
                      "Export All"),
                     (["check", os.path.join(tmp, "robot.xyz")],
                      "Save your scene as USD or FBX, then use that file.\n"),
-                    (["check", os.path.join(tmp, "robot.usd")], "no such file"),
+                    (["check", os.path.join(tmp, "robot.usd")],
+                     "no such file. Drag the file into the terminal to fill in its path"),
+                    (["film", "robot.usd"],
+                     "film: error: add --out and a folder, like --out robot"),
                     (["pack", "my", "robot.usd", "--out", tmp], "put quotes around a path")):
                 with self.subTest(command=command):
                     err = io.StringIO()
@@ -322,7 +326,9 @@ class ReviewTest(unittest.TestCase):
     def test_missing_file_and_camera(self):
         files = [file("a.png", exists=False), file("b.png")]
         r = cli.review(info(files=files, camera=None))["review"]
-        self.assertEqual(r["problems"], ["the scene needs an active camera", "1 file is missing"])
+        self.assertEqual(r["problems"], [
+            "the scene needs an active camera, so add one, or choose one in Scene Properties",
+            "1 file is missing, so put it back"])
 
     def test_scene_from_a_newer_blender(self):
         data = info()

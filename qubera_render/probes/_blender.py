@@ -59,8 +59,8 @@ def too_new():
     saved, here = tuple(bpy.data.version)[:2], bpy.app.version[:2]
     if saved <= here:
         return None
-    return "the scene was saved with Blender %d.%d and may lose data in this Blender %d.%d" % (
-        saved + here)
+    return ("the scene was saved with Blender %d.%d and may lose data in this Blender %d.%d, so "
+            "install %d.%d or newer, or add --blender and its path" % (saved + here + saved))
 
 
 def raw_engines():

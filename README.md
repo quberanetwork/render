@@ -31,7 +31,7 @@ For a Blender scene of your own, choose Cycles as the engine in Render Propertie
 
 ### Scenes from other programs
 
-Export your scene as USD or FBX, with its animation, cameras, lights and textures. Then render the file. Drag it into the terminal to fill in its path:
+Export your scene as USD or FBX, with its animation, cameras, lights and textures. Then render it, with the path of your file in place of `robot.usd`. Drag the file into the terminal to fill in its path:
 
 ```sh
 python3 render film robot.usd --out robot
@@ -110,7 +110,7 @@ Film      about 21s to render 24 frames
 | `--camera Side` | Another camera, by its name. In a file from another program, `new` adds one that shows the whole model |
 | `--animation Walk` | Another animation in an FBX or glTF file, by its name |
 | `--format exr` | `film` saves 16-bit EXR frames for compositing, in place of the PNGs and `film.mp4` |
-| `--replace` | `film` clears the earlier render out of the folder first |
+| `--replace` | `film` deletes the earlier render in the folder first |
 
 <h2></h2>
 
@@ -130,7 +130,7 @@ In a Blender scene, image sequences, movies, volumes and caches stay in their ow
 
 ### On a server
 
-The [Dockerfile](Dockerfile) puts Blender 5.2 LTS and this tool in one image, for Linux on x86-64. It starts with the commands to build and run the image.
+The [Dockerfile](Dockerfile) puts Blender 5.2 LTS and this tool in one image, for Linux on x86-64. Its first lines have the commands to build and run the image.
 
 With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends with exit code 0 when every scene is ready.
 
@@ -140,7 +140,7 @@ With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends w
 
 ### On Qubera
 
-[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It takes one `.blend` file of up to 2 GB, with everything inside. `pack` with Blender 5.2 makes a `.blend` from a Blender scene saved with 5.2 or older, and from every other format on this page. If you also have a newer Blender, add `--blender` and the path of 5.2. `check --qubera` tells you when it is ready to send.
+[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It uses Blender 5.2, and takes one `.blend` file of up to 2 GB with everything inside. `pack` with Blender 5.2 makes that file from a Blender scene saved with 5.2 or older, and from every other format on this page. If you also have a newer Blender, add `--blender` and the path of 5.2. `check --qubera` says whether the file is ready to send.
 
 <h2></h2>
 

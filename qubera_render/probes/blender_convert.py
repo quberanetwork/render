@@ -61,7 +61,7 @@ MAX_KEYS = 20000000  # that we add to the curves of one file
 MAX_BAKE = 3 * 2 ** 30  # bytes of moving points that go into one .blend
 SAMPLES = 256
 OTHER_FILE = "Save your scene as USD or FBX, then use that file."
-NO_SHAPE = "add a shape to this scene first, so that there is something to render"
+NO_SHAPE = "the mesh is missing from this file, so include it and export again"
 
 
 class Refuse(Exception):
@@ -300,7 +300,7 @@ def kind_of(path):
     ending = os.path.splitext(path)[1].lower()
     size = os.path.getsize(path)
     if not size:
-        raise Refuse("the file is empty")
+        raise Refuse("the file is empty, so export it again")
     if size > MAX_BYTES:
         raise Refuse("the file is %.1f GB, and %d GB is the most" % (
             size / 2 ** 30, MAX_BYTES >> 30), "too_big")
@@ -5476,8 +5476,8 @@ def convert(options, report, work):
     scene["qr_moments"] = some_frames(frames)
     moments = points_of(scene, scene["qr_moments"])
     if not any(moments):
-        raise Refuse("every shape in this scene is hidden: show one first, so that there is "
-                     "something to render", "no_shapes")
+        raise Refuse("every shape in this file is hidden, so show one and export again",
+                     "no_shapes")
     lamps = things(scene, "LIGHT")
     report.lamps = len(lamps)
     choose_camera(scene, options.get("camera"), moments, report)

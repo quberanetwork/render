@@ -30,6 +30,7 @@ MAX_LINES = 10  # of a list of files that are missing
 STAYS_OUTSIDE = ("image sequence", "movie", "movie clip", "volume", "cache", "other file")
 FRAME_FILE = re.compile(r"frame_-?\d+\.(png|exr)$")
 PROGRAM = "qubera-render"
+SCENE = "a Blender scene, or a USD, FBX, glTF, Alembic, OBJ, PLY or STL file"
 
 
 # Parsing ---------------------------------------------------------------------------------
@@ -48,7 +49,8 @@ def parse_frames(spec):
         if end is not None:
             start, end = int(start), int(end)
             if end < start:
-                raise ValueError("frame range %s runs backwards" % part)
+                raise ValueError("frame range %s runs backwards, so write it as %d-%d" % (
+                    part, end, start))
             if end - start + 1 > MAX_FRAMES:
                 raise ValueError("frame range %s is longer than %d frames" % (part, MAX_FRAMES))
             frames.update(range(start, end + 1))
@@ -118,20 +120,20 @@ def find_problems(info):
     if info.get("too_new"):
         problems["version"] = info["too_new"]
     if scene["camera"] is None:
-        problems["camera"] = "the scene needs an active camera"
+        problems["camera"] = ("the scene needs an active camera, so add one, or choose one in "
+                              "Scene Properties")
     if scene["frames"] < 1:
         problems["frames"] = "the frame range is empty"
     missing = sum(not f["exists"] for f in info["files"])
     if missing:
-        problems["files"] = "%s missing" % are(missing, "file")
-        if info.get("source"):
-            problems["files"] += ", so put %s" % next_to(info, missing)
+        problems["files"] = "%s missing, so put %s" % (are(missing, "file"), back(info, missing))
     return problems
 
 
-def next_to(info, count):
-    """Where a file goes that a scene from another program misses: it is found there by its name."""
-    return "%s next to %s" % ("it" if count == 1 else "them", os.path.basename(info["file"]))
+def back(info, count):
+    """Where a missing file goes. A scene from another program finds it by its name, next to it."""
+    where = "next to " + os.path.basename(info["file"]) if info.get("source") else "back"
+    return "%s %s" % ("it" if count == 1 else "them", where)
 
 
 def find_qubera_problems(info, problems):
@@ -169,10 +171,11 @@ def review(info):
     problems, notes = find_problems(info), []
     for_qubera = find_qubera_problems(info, problems)
     if scene["engine_source"] != "file":
-        notes.append("this engine comes from Blender, which says EEVEE when the add-on of "
-                     "another engine is missing")
+        notes.append("the name of this engine comes from Blender, which says EEVEE when the add-on "
+                     "of another engine is missing")
     if scene["output"].get("video"):
-        notes.append("the scene writes a video, and film writes frames and an MP4")
+        notes.append("the scene is set to save a video, and the film command saves frames and "
+                     "an MP4")
     if scene.get("percentage", 100) != 100:
         notes.append("the scene renders at %d%% of its resolution" % scene["percentage"])
     drivers = info.get("scripted_drivers")
@@ -403,14 +406,14 @@ def output_folder(path):
 def cmd_pack(args):
     path = args.scene
     if os.path.realpath(args.out) == os.path.dirname(os.path.realpath(path)):
-        raise apps.AppError("--out must be another folder than the scene's own folder")
+        raise apps.AppError("--out is the folder of the scene itself, so choose another folder")
     out_dir = output_folder(args.out)
     from_blender = apps.kind_of(path) == "Blender"
     target = os.path.join(out_dir, os.path.basename(path) if from_blender else
                           os.path.splitext(os.path.basename(path))[0] + ".blend")
     if os.path.exists(target) and not args.replace:
-        raise apps.AppError("%s is already there. Choose another folder, or add --replace"
-                            % shown_path(target))
+        raise apps.AppError("%s is already there. Choose another folder, or add --replace to write "
+                            "over it" % shown_path(target))
     if from_blender:
         with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp, opening(path, args):
             info = apps.run_blender(apps.find_blender(args.blender), path, "blender_pack.py",
@@ -598,10 +601,8 @@ def ready_for_render(path, args, tmp):
     elif "files" in problems:
         names = [shown_path(f["path"]) for f in info["files"] if not f["exists"]]
         more = " and %d more" % (len(names) - 3) if len(names) > 3 else ""
-        back = next_to(info, len(names)) if info.get("source") else (
-            "it back" if len(names) == 1 else "them back")
         problems["files"] = "%s missing (%s%s). Put %s, or add --allow-missing" % (
-            are(len(names), "file"), ", ".join(names[:3]), more, back)
+            are(len(names), "file"), ", ".join(names[:3]), more, back(info, len(names)))
     if problems:
         raise apps.AppError("fix this first: " + "; ".join(problems.values()))
     return info, blend
@@ -681,7 +682,8 @@ def make_room(folder, earlier, replace):
             about += " at %d x %d with %s" % (
                 *earlier["resolution"], plural(earlier["samples"], "sample"))
         raise apps.AppError("%s already has %s, and this render is different. Choose another "
-                            "folder, or add --replace" % (shown_path(folder), about))
+                            "folder, or add --replace to delete %s first" % (
+                                shown_path(folder), about, "it" if len(there) == 1 else "them"))
     for name in [frame["file"] for frame in there] + ["film.mp4", "manifest.json"]:
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(folder, name))
@@ -842,8 +844,16 @@ def cmd_engines(args):
 # Main --------------------------------------------------------------------------------------
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        """Python asks for --out in the words of a programmer."""
+        if message == "the following arguments are required: --out":
+            message = "add --out and a folder, like --out robot"
+        super().error(message)
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(
+    parser = Parser(
         prog=PROGRAM,
         description="Check, pack, time and render 3D scenes from the command line.",
     )
@@ -854,14 +864,14 @@ def build_parser():
         p.add_argument("--blender", metavar="PATH",
                        help="the Blender to use (default: the newest one)")
         p.add_argument("--timeout", type=number(1), metavar="SECONDS",
-                       help="stop the app when one run takes longer than this")
+                       help="stop Blender when it runs longer than this")
 
     def common(p):
-        p.add_argument("--camera", metavar="NAME", help="another camera in the scene, or new, "
-                       "which shows the whole model in a file from another program "
+        p.add_argument("--camera", metavar="NAME", help="another camera, by its name. In a file "
+                       "from another program, new adds one that shows the whole model "
                        "(default: the active one)")
-        p.add_argument("--animation", metavar="NAME", help="another animation in a file from "
-                       "another program (default: the first one)")
+        p.add_argument("--animation", metavar="NAME", help="another animation in an FBX or glTF "
+                       "file, by its name (default: the first one)")
         blender(p)
         p.add_argument("--json", action="store_true", help="print the result as JSON")
 
@@ -885,26 +895,27 @@ def build_parser():
     p.add_argument("--resolution", default="640x360", help="default: 640x360")
     p.add_argument("--samples", type=number(1), default=32, help="default: 32")
     p.add_argument("--engine", default="CYCLES", help="save it for another engine, like eevee")
-    p.add_argument("--missing", action="store_true", help="also use a texture that is gone")
+    p.add_argument("--missing", action="store_true",
+                   help="add a texture with a missing file, to see what check says")
     blender(p)
     p.set_defaults(func=cmd_example)
 
-    p = sub.add_parser("check", help="read a scene, and say whether it is ready")
-    p.add_argument("scenes", nargs="+", metavar="SCENE")
+    p = sub.add_parser("check", help="read a scene, and say whether it is ready to render")
+    p.add_argument("scenes", nargs="+", metavar="SCENE", help=SCENE)
     p.add_argument("--qubera", action="store_true", help="say what to do for a render on Qubera")
     common(p)
     p.set_defaults(func=cmd_check)
 
-    p = sub.add_parser("estimate", help="time a few frames, and work out the whole film")
-    p.add_argument("scene", metavar="SCENE")
+    p = sub.add_parser("estimate", help="time a few frames, and work out the total render time")
+    p.add_argument("scene", metavar="SCENE", help=SCENE)
     render_settings(p)
     p.add_argument("--test-frames", type=number(1), default=3, metavar="N",
                    help="frames to render for the measurement (default: 3)")
     common(p)
     p.set_defaults(func=cmd_estimate)
 
-    p = sub.add_parser("film", help="render the frames, and join them to one film")
-    p.add_argument("scene", metavar="SCENE")
+    p = sub.add_parser("film", help="render the frames, and join them into one film")
+    p.add_argument("scene", metavar="SCENE", help=SCENE)
     p.add_argument("--out", required=True, metavar="FOLDER",
                    help="folder for the frames and the film")
     render_settings(p)
@@ -912,12 +923,12 @@ def build_parser():
                    help="exr is for compositing, with 16 bits for each color "
                         "(default: png)")
     p.add_argument("--replace", action="store_true",
-                   help="take away the earlier render in that folder first")
+                   help="delete the earlier render in that folder first")
     common(p)
     p.set_defaults(func=cmd_film)
 
     p = sub.add_parser("pack", help="put a scene and the files it uses in one .blend")
-    p.add_argument("scene", metavar="SCENE")
+    p.add_argument("scene", metavar="SCENE", help=SCENE)
     p.add_argument("--out", required=True, metavar="FOLDER", help="folder for the packed scene")
     p.add_argument("--replace", action="store_true",
                    help="write over the .blend that is already in that folder")
@@ -961,7 +972,8 @@ def main(argv=None):
             if os.path.isdir(path):
                 return fail("%s is a folder, so choose the scene in it" % path)
             if not os.path.isfile(path):
-                return fail("%s: no such file%s" % (path, suggestion(path)))
+                return fail("%s: no such file%s" % (path, suggestion(path) or (
+                    ". Drag the file into the terminal to fill in its path")))
             if getattr(args, "animation", None) and path.lower().endswith(".blend"):
                 return fail("%s: choose the animation in Blender, and save the scene" % path)
     try:

@@ -300,7 +300,7 @@ class BlenderTest(unittest.TestCase):
     def test_missing_file(self):
         code, review = self.check(self.missing)
         self.assertEqual(code, 1)
-        self.assertIn("1 file is missing", review["problems"])
+        self.assertIn("1 file is missing, so put it back", review["problems"])
 
     def test_pack(self):
         out = os.path.join(self.dir, "packed")
@@ -313,10 +313,11 @@ class BlenderTest(unittest.TestCase):
         self.assertEqual([os.path.basename(f["path"]) for f in result["not_packed"]],
                          ["missing.png"])
         code, review = self.check(result["scene_file"])
-        self.assertEqual(review["problems"], ["1 file is missing"])
+        self.assertEqual(review["problems"], ["1 file is missing, so put it back"])
         code, _, err = tool("pack", self.missing, "--out", out)
         self.assertEqual(code, 2)
-        self.assertIn("is already there. Choose another folder, or add --replace", err)
+        self.assertIn("is already there. Choose another folder, or add --replace to write "
+                      "over it", err)
         self.assertEqual(tool("pack", self.missing, "--out", out, "--replace")[0], 1)
 
     def film(self, folder, *options):

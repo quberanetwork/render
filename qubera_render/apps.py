@@ -83,7 +83,8 @@ def find_blender(explicit=None):
             inside = glob.glob(os.path.join(glob.escape(path), "Contents", "MacOS", "*"))
             path = inside[0] if inside else path  # an app on a Mac is a folder around the program
             if not _runnable(path):
-                raise AppError("%s: %s is not a program that can run" % (source, path))
+                raise AppError("%s: %s is not a program that can run, so give the path of Blender "
+                               "itself" % (source, path))
             return path
     if sys.platform == "darwin":
         app = "Blender*.app/Contents/MacOS/Blender"
@@ -146,7 +147,7 @@ def _run(cmd, on_line=None, timeout=None):
             proc.wait()
         proc.stdout.close()
     if late.is_set():
-        raise AppError("the app did not finish within %d second%s"
+        raise AppError("Blender ran longer than %d second%s, so give --timeout a higher number"
                        % (timeout, "" if timeout == 1 else "s"))
     if old:
         raise AppError("this is Blender %s, so install %d.%d or newer, or add --blender and the "
@@ -167,7 +168,7 @@ def _run_for(result, cmd, on_line=None, timeout=None):
     """Run CMD and return the JSON it wrote to RESULT."""
     earlier = _version(result)  # the result of an earlier run must not pass for this one
     code, output = _run(cmd, on_line, timeout)
-    stopped = "the app stopped (exit code %d)" % code
+    stopped = "Blender stopped (exit code %d)" % code
     if _version(result) in (None, earlier):
         raise AppError("%s before it wrote a result:\n  %s" % (stopped, output))
     with open(result, encoding="utf-8") as f:

@@ -38,7 +38,8 @@ class RunTest(unittest.TestCase):
         for script in ("sleep 60 & wait", "exec sleep 60"):
             with self.subTest(script=script):
                 started = time.monotonic()
-                with self.assertRaisesRegex(apps.AppError, "within 1 second$"):
+                with self.assertRaisesRegex(apps.AppError, "ran longer than 1 second, so give "
+                                            "--timeout a higher number$"):
                     self.run_app(script, timeout=1)
                 self.assertLess(time.monotonic() - started, 10)
 
