@@ -1,10 +1,8 @@
 # Engine IDs
 
-Every scene saves the ID of its render engine. `check` reads that ID from the file, so it also
-recognizes engines that are not on your computer. This page tells where each ID in
-[`engines.py`](../qubera_render/engines.py) comes from.
-
-## Blender: `scene.render.engine`
+Every Blender scene saves the ID of its render engine, in `scene.render.engine`. `check` reads that
+ID from the file, so it also recognizes engines that are not on your computer. This page tells where
+each ID in [`engines.py`](../qubera_render/engines.py) comes from.
 
 | ID | Engine | Source |
 | --- | --- | --- |
@@ -26,25 +24,3 @@ recognizes engines that are not on your computer. This page tells where each ID 
 | `MITSUBA` | Mitsuba | [source](https://github.com/mitsuba-renderer/mitsuba-blender/blob/d3df4467fd55e7ec9f36557cdf9f3ee4502dd348/mitsuba_blender/engine/final.py) |
 | `MALT` | Malt | [source](https://github.com/bnpr/Malt/blob/0346b1781b808715db24344674c89d4aaf237091/BlenderMalt/MaltRenderEngine.py) |
 | `POVRAY_RENDER` | POV-Ray | [source](https://github.com/blender/blender-addons/blob/e08c38b02564f07eb9f0f01258b513eb0e511e05/render_povray/render_core.py) |
-
-## Cinema 4D: `RDATA_RENDERENGINE`
-
-| ID | Engine | Source |
-| --- | --- | --- |
-| `0` | Cinema 4D Standard | [source](https://developers.maxon.net/forum/post/66478) |
-| `1023342` | Cinema 4D Physical | [source](https://developers.maxon.net/forum/post/66478) |
-| `300001061` | Cinema 4D Viewport | [source](https://developers.maxon.net/forum/post/66478) |
-| `1016630` | CineMan | [source](https://developers.maxon.net/forum/post/66478) |
-| `1036219` | Redshift | [source](https://developers.maxon.net/forum/post/74182) |
-| `1029525` | OctaneRender | [source](https://github.com/aws-deadline/deadline-cloud-for-cinema-4d/blob/779e86376b4ef56b6ae992ef449f5682e476ec54/src/deadline/cinema4d_submitter/scene.py) |
-| `1029988` | Arnold | [source](https://github.com/aws-deadline/deadline-cloud-for-cinema-4d/blob/779e86376b4ef56b6ae992ef449f5682e476ec54/src/deadline/cinema4d_submitter/scene.py) |
-| `1053272` | V-Ray | [source](https://github.com/aws-deadline/deadline-cloud-for-cinema-4d/blob/779e86376b4ef56b6ae992ef449f5682e476ec54/src/deadline/cinema4d_submitter/scene.py) |
-| `1019782` | V-Ray | [source](https://github.com/DunHouGo/renderEngine/blob/0b7f7cbb43b98b41df21bf71972e6e368d61500c/constants/vray_id.py) |
-| `1030480` | Corona | [source](https://github.com/aws-deadline/deadline-cloud-for-cinema-4d/blob/779e86376b4ef56b6ae992ef449f5682e476ec54/src/deadline/cinema4d_submitter/scene.py) |
-| `1037639` | Radeon ProRender | [source](https://developers.maxon.net/forum/post/62985) |
-| `1035287` | Cycles 4D | [source](https://github.com/aws-deadline/deadline-cloud-for-cinema-4d/blob/779e86376b4ef56b6ae992ef449f5682e476ec54/src/deadline/cinema4d_submitter/scene.py) |
-| `1036821` | CentiLeo | [source](https://github.com/DunHouGo/renderEngine/blob/0b7f7cbb43b98b41df21bf71972e6e368d61500c/constants/common_id.py) |
-| `1041226` | 3Delight | [source](https://github.com/FMalmberg/3Delight-for-Cinema-4D/blob/78e7e81044fed4226c3613f46edb1e80c58247d6/3DLfC4D/source/IDs.h) |
-
-The Cinema 4D IDs 0, 1023342, 300001061 and 1036219 are also constants of Cinema 4D's own
-Python module (`c4d.RDATA_RENDERENGINE_*`).

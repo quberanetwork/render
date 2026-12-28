@@ -1,4 +1,4 @@
-"""Find Blender and Cinema 4D on this machine and run a probe script inside them."""
+"""Find Blender on this machine and run a script inside it."""
 
 import collections
 import glob
@@ -14,18 +14,26 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBES = os.path.join(HERE, "probes")
 
-APPS = {".blend": "blender", ".c4d": "c4d"}
+# What a scene file is, by its ending. The ones that are not from Blender become a .blend first.
+KINDS = {
+    ".blend": "Blender",
+    ".usd": "USD", ".usda": "USD", ".usdc": "USD", ".usdz": "USD",
+    ".fbx": "FBX",
+    ".glb": "glTF", ".gltf": "glTF",
+    ".abc": "Alembic",
+    ".obj": "OBJ", ".ply": "PLY", ".stl": "STL",
+}
 
 
 class AppError(Exception):
-    """An app is missing, or it stopped before it wrote a result."""
+    """Blender is missing, or it stopped before it wrote a result."""
 
 
-def app_for(path):
-    ext = os.path.splitext(path)[1].lower()
-    if ext not in APPS:
-        raise AppError("%s: only .blend (Blender) and .c4d (Cinema 4D) scenes are supported" % path)
-    return APPS[ext]
+def kind_of(path):
+    kind = KINDS.get(os.path.splitext(path)[1].lower())
+    if kind is None:
+        raise AppError("Save your scene as USD or FBX, then use that file.")
+    return kind
 
 
 def _runnable(path):
@@ -61,16 +69,6 @@ def find_blender(explicit=None):
     else:
         places = ["/opt/blender/blender"]
     return _find("Blender", "--blender", explicit, "BLENDER", "blender", places)
-
-
-def find_c4dpy(explicit=None):
-    if sys.platform == "darwin":
-        places = _newest_first("/Applications/Maxon Cinema 4D */c4dpy.app/Contents/MacOS/c4dpy")
-    elif os.name == "nt":
-        places = _newest_first(r"C:\Program Files\Maxon Cinema 4D *\c4dpy.exe")
-    else:
-        places = []
-    return _find("Cinema 4D's c4dpy", "--c4dpy", explicit, "C4DPY", "c4dpy", places)
 
 
 def _kill(proc):
@@ -191,9 +189,3 @@ def make_example(blender, path, settings, timeout=None):
                         timeout=timeout)
     if code or not os.path.isfile(path):
         raise AppError("Blender could not make the scene:\n  " + output)
-
-
-def run_c4d(c4dpy, scene, probe, options, result, timeout=None):
-    """Run PROBE in c4dpy on SCENE."""
-    options = dict(options, file=os.path.abspath(scene))
-    return _run_probe([c4dpy, os.path.join(PROBES, probe)], options, result, timeout=timeout)

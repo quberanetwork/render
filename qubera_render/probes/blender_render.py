@@ -1,8 +1,9 @@
 """Inside Blender: render frames of a Cycles scene and write a manifest after every frame.
 
-Options (JSON): file, scene, frames (list), resolution ([w, h] or null), percentage, samples,
-device ("cpu", "gpu" or "auto"), threads (0 = all), format ("PNG" or "OPEN_EXR"), out_dir,
-finished (frames of an earlier run, as in its manifest), fingerprint and tool (for the manifest).
+Options (JSON): file, scene, camera (its name), frames (list), resolution ([w, h] or null),
+percentage, samples, device ("cpu", "gpu" or "auto"), threads (0 = all), format ("PNG" or
+"OPEN_EXR"), out_dir, finished (frames of an earlier run, as in its manifest), and for the manifest:
+fingerprint, tool and source (what is known about a scene from another program).
 """
 
 import hashlib
@@ -20,7 +21,8 @@ GPU_TYPES = ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL")
 
 
 def usable(device, kind):
-    # The graphics card of a virtual Mac has the name "Apple Paravirtual device". Cycles never finishes a frame on it.
+    # The graphics card of a virtual Mac has the name "Apple Paravirtual device". Cycles never
+    # finishes a frame on it.
     return device.type == kind and "Paravirtual" not in device.name
 
 
@@ -102,8 +104,9 @@ def main():
     if engine != "CYCLES":
         refuse("the scene uses %s, and not Cycles" % engine)
         return
-    if scene.camera is None:
-        refuse("the scene has no active camera")
+    wrong = o.get("camera") and _blender.use_camera(scene, o["camera"])
+    if wrong or scene.camera is None:
+        refuse(wrong or "the scene has no active camera")
         return
 
     render = scene.render
@@ -137,6 +140,7 @@ def main():
         "fingerprint": o.get("fingerprint"),
         "blender": bpy.app.version_string,
         "scene": scene.name,
+        "camera": scene.camera.name,
         "engine": engine,
         "device": device,
         "resolution": [
@@ -151,6 +155,8 @@ def main():
         "frames_requested": len(o["frames"]),
         "frames": sorted(finished.values(), key=lambda frame: frame["frame"]),
     }
+    if o.get("source"):
+        manifest["source"] = o["source"]
     _blender.write(out, manifest)
     print("QR-DEVICE " + json.dumps(device), flush=True)
     started = time.perf_counter()

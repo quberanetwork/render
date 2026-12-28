@@ -42,6 +42,17 @@ def opened_file(expected):
     return True
 
 
+def use_camera(scene, name):
+    """Look through the camera with this name. Returns what is wrong, or None."""
+    cameras = [thing for thing in scene.objects if thing.type == "CAMERA"]
+    for camera in cameras:
+        if camera.name.lower() == name.lower():
+            scene.camera = camera
+            return None
+    return "there is no camera called %s; the scene has %s" % (
+        name, ", ".join(camera.name for camera in cameras) or "no camera")
+
+
 def too_new():
     """Why this Blender is too old for the open file, or None. It opens a newer file, but drops
     what it does not know."""

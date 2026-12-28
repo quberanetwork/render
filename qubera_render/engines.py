@@ -1,15 +1,13 @@
 """The render engines this tool recognizes, and the one that Qubera renders with.
 
-A scene names its engine by an id: a string in Blender (`scene.render.engine`) and a plugin
-number in Cinema 4D (`RDATA_RENDERENGINE`). The tables below map those ids to engines;
-docs/engine-ids.md has the source of every id. An id that is not in a table is still reported, with
-its raw value, as an unknown engine.
+A Blender scene names its engine by an id (`scene.render.engine`). The table below maps those ids to
+engines; docs/engine-ids.md has the source of every id. An id that is not in the table is still
+reported, with its raw value, as an unknown engine.
 """
 
 from dataclasses import dataclass
 
-__all__ = ["Engine", "ENGINES", "BLENDER_IDS", "C4D_IDS", "engine_for", "QUBERA_BLENDER",
-           "QUBERA_MB"]
+__all__ = ["Engine", "ENGINES", "BLENDER_IDS", "engine_for", "QUBERA_BLENDER", "QUBERA_MB"]
 
 # Qubera renders with this Blender, and it is the one in the Dockerfile. It opens scenes that were
 # saved with this version or an older one.
@@ -34,29 +32,20 @@ ENGINES = {
         Engine("hydra-storm", "Hydra Storm", "Blender"),
         Engine("blender-internal", "Blender Internal", "Blender"),
         Engine("blender-game", "Blender Game", "Blender"),
-        Engine("c4d-standard", "Cinema 4D Standard", "Maxon"),
-        Engine("c4d-physical", "Cinema 4D Physical", "Maxon"),
-        Engine("c4d-viewport", "Cinema 4D Viewport", "Maxon"),
-        Engine("cineman", "CineMan", "Maxon"),
-        Engine("redshift", "Redshift", "Maxon"),
         Engine("octane", "OctaneRender", "OTOY"),
         Engine("arnold", "Arnold", "Autodesk"),
         Engine("vray", "V-Ray", "Chaos"),
-        Engine("corona", "Corona", "Chaos"),
         Engine("renderman", "RenderMan", "Pixar"),
         Engine("prorender", "Radeon ProRender", "AMD"),
-        Engine("cycles4d", "Cycles 4D", "INSYDIUM"),
         Engine("luxcore", "LuxCoreRender", "LuxCoreRender"),
         Engine("appleseed", "appleseed", "appleseed"),
         Engine("mitsuba", "Mitsuba", "Mitsuba"),
         Engine("malt", "Malt", "Malt"),
         Engine("povray", "POV-Ray", "POV-Ray"),
-        Engine("centileo", "CentiLeo", "CentiLeo"),
-        Engine("3delight", "3Delight", "3Delight"),
     )
 }
 
-# Blender: the value of scene.render.engine as it is saved in the .blend file.
+# The value of scene.render.engine as it is saved in the .blend file.
 BLENDER_IDS = {
     "CYCLES": "cycles",
     "BLENDER_EEVEE": "eevee",
@@ -78,36 +67,10 @@ BLENDER_IDS = {
     "POVRAY_RENDER": "povray",
 }
 
-# Cinema 4D: the value of RDATA_RENDERENGINE in the active render settings.
-C4D_IDS = {
-    0: "c4d-standard",
-    1023342: "c4d-physical",
-    300001061: "c4d-viewport",
-    1016630: "cineman",
-    1036219: "redshift",
-    1029525: "octane",
-    1029988: "arnold",
-    1053272: "vray",
-    1019782: "vray",
-    1030480: "corona",
-    1037639: "prorender",
-    1035287: "cycles4d",
-    1036821: "centileo",
-    1041226: "3delight",
-}
 
-
-def engine_for(app, engine_id):
-    """Return the Engine for an app's engine id, or an unknown Engine named after the id."""
-    if app == "blender":
-        key = BLENDER_IDS.get(engine_id)
-    elif app == "c4d":
-        try:
-            key = C4D_IDS.get(int(engine_id))
-        except (TypeError, ValueError):
-            key = None
-    else:
-        raise ValueError("unknown app: %r" % (app,))
+def engine_for(engine_id):
+    """Return the Engine for an engine id, or an unknown Engine named after the id."""
+    key = BLENDER_IDS.get(engine_id)
     if key is not None:
         return ENGINES[key]
     return Engine("unknown", str(engine_id), "")

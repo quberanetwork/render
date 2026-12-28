@@ -74,9 +74,9 @@ class FindTest(unittest.TestCase):
     def test_a_wrong_path_is_an_error(self):
         with self.assertRaisesRegex(apps.AppError, "--blender: /no/blender is not"):
             apps.find_blender("/no/blender")
-        with mock.patch.dict(os.environ, {"C4DPY": "/no/c4dpy"}):
-            with self.assertRaisesRegex(apps.AppError, "C4DPY: /no/c4dpy is not"):
-                apps.find_c4dpy()
+        with mock.patch.dict(os.environ, {"BLENDER": "/no/blender"}):
+            with self.assertRaisesRegex(apps.AppError, "BLENDER: /no/blender is not"):
+                apps.find_blender()
 
     def test_an_app_on_a_mac(self):
         with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
@@ -88,6 +88,18 @@ class FindTest(unittest.TestCase):
             with open(program, "w"):
                 os.chmod(program, 0o700)
             self.assertEqual(apps.find_blender(app), program)
+
+
+class KindTest(unittest.TestCase):
+    def test_kinds(self):
+        for name, kind in (("a.blend", "Blender"), ("a.b.usdz", "USD"), ("SHOT.FBX", "FBX"),
+                           ("a.gltf", "glTF"), ("a.abc", "Alembic")):
+            self.assertEqual(apps.kind_of(name), kind)
+        for name in ("a.txt", "blend", "a.blend1"):
+            with self.subTest(name=name), self.assertRaises(apps.AppError) as caught:
+                apps.kind_of(name)
+            self.assertEqual(str(caught.exception),
+                             "Save your scene as USD or FBX, then use that file.")
 
 
 if __name__ == "__main__":

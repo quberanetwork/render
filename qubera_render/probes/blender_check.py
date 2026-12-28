@@ -2,7 +2,8 @@
 
 blender -b --factory-startup --disable-autoexec FILE.blend --python blender_check.py -- OUT.json
 
-Options (JSON): file, frames (the frames to render, or else those of the scene).
+Options (JSON): file, frames (the frames to render, or else those of the scene), camera (the name
+of the one to look through, or else the active one).
 """
 
 import os
@@ -74,6 +75,10 @@ def main():
     expected = options.get("file")
     if expected and not _blender.opened_file(expected):
         _blender.write(out, {"error": "Blender could not open the file"})
+        return
+    wrong = options.get("camera") and _blender.use_camera(bpy.context.scene, options["camera"])
+    if wrong:
+        _blender.write(out, {"error": wrong})
         return
     raw = _blender.raw_engines()
     scenes = [describe(scene, raw) for scene in bpy.data.scenes]

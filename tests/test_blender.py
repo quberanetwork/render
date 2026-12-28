@@ -221,8 +221,8 @@ class BlenderTest(unittest.TestCase):
         self.assertEqual(review["notes"], [
             "1 driver uses a Python expression; scripts in a scene do not run here"])
         stays = ["1 file is used by a linked .blend, so pack that .blend in Blender first",
-                 "1 image sequence cannot go into a .blend", "1 volume cannot go into a .blend",
-                 "1 other file cannot go into a .blend"]
+                 "1 image sequence stays outside the .blend", "1 volume stays outside the .blend",
+                 "1 other file stays outside the .blend"]
         self.assertEqual(review["problems_for_qubera"],
                          ["1 file is outside the .blend, so run pack first"] + stays)
         code, stdout, err = tool("pack", self.mixed, "--out", os.path.join(self.dir, "mixed"))
@@ -376,7 +376,7 @@ class BlenderTest(unittest.TestCase):
     def test_example_needs_a_name_for_blender(self):
         code, _, err = tool("example", os.path.join(self.dir, "teapot.txt"))
         self.assertEqual(code, 2)
-        self.assertIn("only .blend", err)
+        self.assertIn("ends in .blend, .usdz, .fbx, .glb or .abc", err)
 
     def test_example_leaves_other_files_alone(self):
         mine = [os.path.join(self.dir, "mine", *name) for name in (

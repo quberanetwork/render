@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "qubera-render"
 version = "0.1.0"
-description = "Checks, packs and renders 3D scenes from Blender on the command line"
+description = "Checks, packs and renders 3D scenes on the command line: Blender, USD, FBX, glTF and Alembic"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [{ name = "Qubera" }]
-keywords = ["blender", "cinema4d", "cycles", "rendering"]
+keywords = ["alembic", "blender", "cycles", "fbx", "gltf", "rendering", "usd"]
 classifiers = [
     "Environment :: Console",
     "Operating System :: MacOS",

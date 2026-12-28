@@ -35,9 +35,9 @@ def file(name, kind="image", **changes):
                  "linked": False}, **changes)
 
 
-def info(app="blender", files=(), **changes):
+def info(files=(), **changes):
     return {
-        "app": app,
+        "app": "blender",
         "app_version": "5.2.3",
         "saved_with": "5.2",
         "file": "/scenes/shot.blend",
@@ -193,12 +193,10 @@ class OutputFolderTest(unittest.TestCase):
 
 class EngineTest(unittest.TestCase):
     def test_known_and_unknown(self):
-        self.assertTrue(engine_for("blender", "CYCLES").renders)
-        self.assertEqual(engine_for("blender", "BLENDER_EEVEE_NEXT").name, "EEVEE")
-        self.assertEqual(engine_for("c4d", 1036219).name, "Redshift")
-        self.assertEqual(engine_for("c4d", "1029525").name, "OctaneRender")
-        self.assertEqual(engine_for("blender", "octane").maker, "OTOY")
-        unknown = engine_for("blender", "SOME_ENGINE")
+        self.assertTrue(engine_for("CYCLES").renders)
+        self.assertEqual(engine_for("BLENDER_EEVEE_NEXT").name, "EEVEE")
+        self.assertEqual(engine_for("octane").maker, "OTOY")
+        unknown = engine_for("SOME_ENGINE")
         self.assertEqual((unknown.name, unknown.renders), ("SOME_ENGINE", False))
 
 
@@ -236,11 +234,11 @@ class ReviewTest(unittest.TestCase):
                  "2 files are outside the .blend, so run pack first"),
                 ({"files": [file("a.png", linked=True)]},
                  "1 file is used by a linked .blend, so pack that .blend in Blender first"),
-                ({"files": wall}, "1 image sequence cannot go into a .blend"),
+                ({"files": wall}, "1 image sequence stays outside the .blend"),
                 ({"files": [file("a.vdb", "volume"), file("b.vdb", "volume")]},
-                 "2 volumes cannot go into a .blend"),
-                ({"file_size": 31 * 2 ** 20}, "the file is 31 MB, and 25 MB is the most"),
-                ({"file_size": 25 * 2 ** 20 + 1}, "the file is 25.1 MB, and 25 MB is the most"),
+                 "2 volumes stay outside the .blend"),
+                ({"file_size": 31 * 2 ** 20}, "the .blend is 31 MB, and 25 MB is the most"),
+                ({"file_size": 25 * 2 ** 20 + 1}, "the .blend is 25.1 MB, and 25 MB is the most"),
                 ({"saved_with": "4.5"}, None), ({"saved_with": "6.0"},
                  "the scene was saved with Blender 6.0, and Qubera renders with 5.2")):
             with self.subTest(problem=problem):
@@ -293,11 +291,24 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(len(r["notes"]), 4)
         self.assertTrue(any(n.startswith("2 drivers use Python") for n in r["notes"]))
 
-    def test_cinema4d(self):
-        r = cli.review(info(app="c4d", engine_id=1036219, camera="editor camera"))["review"]
-        self.assertEqual(r["engine"]["name"], "Redshift")
-        self.assertEqual(r["problems"], [
-            "the scene uses Redshift, and Qubera renders Blender scenes with Cycles"])
+    def test_a_scene_from_another_program(self):
+        source = {"format": "USD", "program": "Maya", "program_version": "2025",
+                  "added": ["a camera"], "lost": ["picture %d.png" % n for n in range(12)],
+                  "notes": ["it has 2 cameras"],
+                  "counts": {"meshes": 2, "materials": 1, "images": 0, "cameras": 1, "lights": 3}}
+        data = dict(info(files=[file("a.png")]), source=source, file="/scenes/shot.usdz",
+                    blend_size=31 * 2 ** 20, file_size=2 ** 20)
+        lines = self.printed(data)
+        for line in ("Scene       shot.usdz (USD from Maya 2025, opened with Blender 5.2.3)",
+                     "Contents    2 shapes, 1 material, 1 camera, 3 lamps",
+                     "Files       1 used, 0 missing", "Added       a camera",
+                     "Left out    picture 0.png", "and 2 more", "Ready to render.",
+                     "Note: it has 2 cameras", "- run pack first, to make a .blend of it",
+                     "- the .blend is 31 MB, and 25 MB is the most"):
+            self.assertIn(line, lines)
+        self.assertEqual(len(data["review"]["problems_for_qubera"]), 2)
+        source.update(program=None, program_version=None)
+        self.assertIn("(USD, opened with Blender 5.2.3)", self.printed(data)[0])
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 blender -b --factory-startup --python teapot.py -- OUT.blend [options]
 
-Options:
+The ending of OUT chooses the kind of file: .blend, .usdz, .fbx, .glb or .abc. Options:
   --frames N        length of the film (default 24)
   --samples N       Cycles samples (default 32)
   --resolution WxH  size of the pictures (default 640x360)
@@ -15,6 +15,7 @@ import argparse
 import math
 import os
 import sys
+import tempfile
 
 import bpy
 import numpy as np
@@ -134,6 +135,23 @@ def floor_picture(path, size=2048, across=120):
     os.replace(path + ".part", path)
 
 
+def floor_image(out):
+    """The picture on the floor: next to a .blend, and inside every other kind of file."""
+    inside = not out.lower().endswith(".blend")
+    with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp:
+        path = os.path.join(tmp if inside else os.path.dirname(out),
+                            "textures", "teapot-floor.png")
+        if not os.path.exists(path):  # another teapot can be here already
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            floor_picture(path)
+        image = bpy.data.images.load(path)
+        if inside:
+            image.pack()
+        else:
+            image.filepath = "//textures/teapot-floor.png"
+    return image
+
+
 def material(name, color=(1, 1, 1), image=None, **settings):
     result = bpy.data.materials.new(name)
     nodes = result.node_tree.nodes
@@ -177,6 +195,21 @@ def set_engine(scene, engine):
     scene.render.engine = engine
 
 
+def save(out):
+    """Save the scene as the kind of file that the name asks for."""
+    kind = os.path.splitext(out)[1].lower()
+    if kind == ".usdz":
+        bpy.ops.wm.usd_export(filepath=out, export_animation=True)
+    elif kind == ".fbx":
+        bpy.ops.export_scene.fbx(filepath=out, path_mode="COPY", embed_textures=True)
+    elif kind == ".glb":
+        bpy.ops.export_scene.gltf(filepath=out, export_cameras=True, export_lights=True)
+    elif kind == ".abc":
+        bpy.ops.wm.alembic_export(filepath=out)
+    else:
+        bpy.ops.wm.save_as_mainfile(filepath=out, compress=False)
+
+
 def main():
     o = options()
     out = os.path.abspath(o.out)
@@ -187,19 +220,13 @@ def main():
 
     pot = teapot()
     pot.data.materials.append(material("Gold", GOLD, Metallic=1, Roughness=0.17))
-    pot.rotation_euler.z = math.radians(-32)
-    pot.keyframe_insert("rotation_euler", frame=1)
-    pot.rotation_euler.z += 2 * math.pi
-    # One frame after the last one, so that the film starts again without a jump.
-    pot.keyframe_insert("rotation_euler", frame=o.frames + 1)
+    # The last frame is one step before the first, so that the film starts again without a jump.
+    for frame in {1, o.frames}:
+        pot.rotation_euler.z = math.radians(-32) + 2 * math.pi * (frame - 1) / o.frames
+        pot.keyframe_insert("rotation_euler", frame=frame)
 
     bpy.ops.mesh.primitive_plane_add(size=40)
-    path = os.path.join(os.path.dirname(out), "textures", "teapot-floor.png")
-    if not os.path.exists(path):  # another teapot can be here already
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        floor_picture(path)
-    picture = bpy.data.images.load(path)
-    picture.filepath = "//textures/teapot-floor.png"
+    picture = floor_image(out)
     bpy.context.object.data.materials.append(material("Floor", image=picture, Roughness=0.8))
     if o.missing:
         lost = bpy.data.images.new("lost", 4, 4)
@@ -230,7 +257,7 @@ def main():
     scene.render.engine = "CYCLES"
     scene.cycles.samples = o.samples
     set_engine(scene, o.engine)
-    bpy.ops.wm.save_as_mainfile(filepath=out, compress=False)
+    save(out)
     print("Saved", out)
 
 

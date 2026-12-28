@@ -1,7 +1,8 @@
 """Inside Blender: pack the files a scene uses into a copy of the .blend file.
 
-Options (JSON): file, out_dir. The original file is never changed: the copy goes to out_dir.
-What cannot be packed, like image sequences, movies and volumes, is listed.
+Options (JSON): file, out_dir, camera (the name of the one to look through). The original file is
+never changed: the copy goes to out_dir. What stays outside, like image sequences, movies and
+volumes, is listed.
 """
 
 import hashlib
@@ -29,6 +30,10 @@ def main():
         return
     if _blender.too_new():  # the copy would be saved without the lost data
         _blender.write(out, {"error": _blender.too_new()})
+        return
+    wrong = o.get("camera") and _blender.use_camera(bpy.context.scene, o["camera"])
+    if wrong:
+        _blender.write(out, {"error": wrong})
         return
     before, packed_before = _blender.external_files()
     steps = [bpy.ops.file.pack_all]
