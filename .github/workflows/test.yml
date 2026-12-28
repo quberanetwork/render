@@ -1,0 +1,76 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tool:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.9", "3.14"]
+        exclude:
+          - { os: macos-latest, python: "3.9" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest -v
+      - name: Install it as a command
+        run: |
+          pip install .
+          qubera-render engines
+
+  blender:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, install: choco install blender --no-progress --yes }
+          - { os: macos-latest, install: brew install --cask blender }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: ${{ matrix.install }}
+      - run: python -m unittest -v
+      - name: Render the teapot, as the README says
+        working-directory: ..
+        run: |
+          python render example teapot.blend --frames 3
+          python render check teapot.blend
+          python render film teapot.blend --out teapot
+          ls teapot
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image
+        run: docker build -t qubera-render .
+      - name: Every test, inside the image
+        run: >-
+          docker run --rm --network none --workdir /opt/qubera-render
+          --entrypoint python3 qubera-render -m unittest -v
+      - name: Render the teapot, as the README says
+        run: |
+          mkdir work && cd work
+          run() { docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" qubera-render "$@"; }
+          run example teapot.blend --frames 3
+          run check teapot.blend
+          run film teapot.blend --out teapot
+          ls -l teapot

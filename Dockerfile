@@ -1,4 +1,4 @@
-# The Qubera render worker: Blender with qubera-render, for Linux servers.
+# Blender 5.2 LTS and this tool, for Linux on x86-64.
 #
 #   docker build -t qubera-render .
 #   docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" \
@@ -34,7 +34,6 @@ RUN set -eu; \
     ln -s /opt/blender/blender /usr/local/bin/blender
 
 COPY qubera_render /opt/qubera-render/qubera_render
-COPY examples /opt/qubera-render/examples
 COPY tests /opt/qubera-render/tests
 RUN printf '#!/bin/sh\nexec python3 -m qubera_render "$@"\n' > /usr/local/bin/qubera-render \
  && chmod +x /usr/local/bin/qubera-render
