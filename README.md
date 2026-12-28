@@ -107,7 +107,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" qubera
 
 ## On Qubera
 
-[Qubera](https://qubera.network) is a decentralized compute network. It renders Blender scenes with Cycles, from one `.blend` file with everything inside, saved in Blender 5.2 or older. `check` tells you whether yours fits, and `pack` makes the file. With the [SDK](https://github.com/quberanetwork/sdk) you order the film from your own program.
+[Qubera](https://qubera.network) is a decentralized compute network. It renders Blender scenes with Cycles, from one `.blend` file with everything inside, saved in Blender 5.2 or older. `check` tells you whether yours fits, and `pack` makes the file.
 
 ## In your own program
 
