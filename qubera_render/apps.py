@@ -43,22 +43,6 @@ def _runnable(path):
     return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-def _find(name, flag, explicit, variable, command, usual_places):
-    """The app the user points at, or else the first one found. A wrong path is an error."""
-    for source, path in ((flag, explicit), (variable, os.environ.get(variable))):
-        if path:
-            inside = glob.glob(os.path.join(glob.escape(path), "Contents", "MacOS", "*"))
-            path = inside[0] if inside else path  # an app on a Mac is a folder around the program
-            if not _runnable(path):
-                raise AppError("%s: %s is not a program that can run" % (source, path))
-            return path
-    for path in [shutil.which(command)] + usual_places:
-        if _runnable(path):
-            return path
-    raise AppError("%s was not found: install it, or pass %s PATH, or set %s"
-                   % (name, flag, variable))
-
-
 def _version_of(program):
     """[5, 2, 3]. A Mac keeps it in the app, and on Windows it is in the name of the folder."""
     folder = os.path.dirname(program)
@@ -76,6 +60,14 @@ def _newest_first(*patterns):
 
 
 def find_blender(explicit=None):
+    """The Blender that the user points at, or else the newest one. A wrong path is an error."""
+    for source, path in (("--blender", explicit), ("BLENDER", os.environ.get("BLENDER"))):
+        if path:
+            inside = glob.glob(os.path.join(glob.escape(path), "Contents", "MacOS", "*"))
+            path = inside[0] if inside else path  # an app on a Mac is a folder around the program
+            if not _runnable(path):
+                raise AppError("%s: %s is not a program that can run" % (source, path))
+            return path
     if sys.platform == "darwin":
         app = "Blender*.app/Contents/MacOS/Blender"
         places = _newest_first("/Applications/" + app, os.path.expanduser("~/Applications/") + app)
@@ -83,7 +75,11 @@ def find_blender(explicit=None):
         places = _newest_first(r"C:\Program Files\Blender Foundation\Blender*\blender.exe")
     else:
         places = ["/opt/blender/blender"]
-    return _find("Blender", "--blender", explicit, "BLENDER", "blender", places)
+    for path in [shutil.which("blender")] + places:
+        if _runnable(path):
+            return path
+    raise AppError("Blender was not found: get it from https://www.blender.org/download/, or add "
+                   "--blender and its path")
 
 
 def _kill(proc):

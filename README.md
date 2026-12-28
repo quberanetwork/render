@@ -1,6 +1,6 @@
 # Render
 
-Render films on the command line, from Blender scenes and from the USD and FBX files of Maya, Houdini, 3ds Max, Unreal and other 3D programs. It checks your scene first, tells you how long the film takes, and continues from the last finished frame after a stop.
+Render films on the command line, from Blender scenes and from the USD and FBX files of Maya, Houdini, 3ds Max, Unreal and other 3D programs. Check your scene first, see how long the film takes, and continue from the last finished frame after a stop.
 
 ![Gold teapot that turns around once](.github/images/teapot.webp)
 
@@ -78,13 +78,13 @@ teapot.glb
   Ready to render.
 ```
 
-It gives the path of every missing texture, and it names the engine that a Blender scene uses, from a list of [16 engines](docs/engine-ids.md).
+It gives the path of every missing texture, and it names the [render engine](docs/engine-ids.md) of a Blender scene.
 
 <h2></h2>
 
 ### Time a film
 
-`estimate` renders the first, the middle and the last frame, and works out the rest:
+`estimate` renders the first, the middle and the last frame to work out the total time:
 
 ```console
 $ python3 render estimate teapot.blend
@@ -99,7 +99,7 @@ Film      about 21s for 24 frames
 
 ### Choose what to render
 
-`film` and `estimate` take the settings of the scene. These options change them for one render, and `python3 render film --help` shows all of them:
+`film` and `estimate` take the settings of the scene. These options change them for one render. `python3 render film --help` shows every option:
 
 | Option | What it does |
 | :-- | :-- |
@@ -121,7 +121,7 @@ Packed teapot.glb into from-gltf/teapot.blend
   added: soft light from a studio
 ```
 
-Image sequences, movies, volumes and caches stay in their own folder, and `pack` lists them.
+Image sequences, movies, volumes and caches stay where they are, and `pack` lists them.
 
 <h2></h2>
 
@@ -129,7 +129,7 @@ Image sequences, movies, volumes and caches stay in their own folder, and `pack`
 
 The [Dockerfile](Dockerfile) puts Blender 5.2 LTS and this tool in one image, for Linux on x86-64. Its first lines show how to build and run it.
 
-With `--json`, `check`, `estimate`, `film` and `pack` print their answer as JSON, and `check` ends with exit code 0 when every scene is ready. `film` saves the time and the SHA-256 of every frame in `manifest.json`.
+With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends with exit code 0 when every scene is ready. `film` saves the time and the SHA-256 of every frame in `manifest.json`.
 
 `pip install .` adds the tool as the command `qubera-render`.
 
@@ -137,7 +137,7 @@ With `--json`, `check`, `estimate`, `film` and `pack` print their answer as JSON
 
 ### On Qubera
 
-[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It takes one `.blend` file of up to 2 GB, saved with Blender 5.2 or older. `pack` in Blender 5.2 makes that file from the scenes on this page, and `check --qubera` tells you when it is ready to send.
+[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It takes one `.blend` file of up to 2 GB, saved with Blender 5.2 or older. `pack` with Blender 5.2 makes that file from every format on this page. `check --qubera` tells you when it is ready to send.
 
 <h2></h2>
 

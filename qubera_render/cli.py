@@ -531,13 +531,20 @@ def render_options(args, info):
     return options
 
 
-def ready_for_render(path, args, tmp, allow_missing=False):
+def ready_for_render(path, args, tmp):
     with opening(path, args):
         info, blend = probe_check(path, args, tmp)
-    problems = [text for kind, text in find_problems(info).items()
-                if not (allow_missing and kind == "files")]
+    problems = find_problems(info)
+    if args.allow_missing:
+        problems.pop("files", None)
+    elif "files" in problems:
+        folder = os.path.dirname(os.path.abspath(path))
+        names = [shown_path(f["path"], folder) for f in info["files"] if not f["exists"]]
+        more = " and %d more" % (len(names) - 3) if len(names) > 3 else ""
+        problems["files"] += " (%s%s). Put %s back, or add --allow-missing" % (
+            ", ".join(names[:3]), more, "it" if len(names) == 1 else "them")
     if problems:
-        raise apps.AppError("fix this first: " + "; ".join(problems))
+        raise apps.AppError("fix this first: " + "; ".join(problems.values()))
     return info, blend
 
 
@@ -603,7 +610,7 @@ def finished_frames(manifest, mark, wanted):
 
 def cmd_film(args):
     with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp:
-        info, blend = ready_for_render(args.scene, args, tmp, args.allow_missing)
+        info, blend = ready_for_render(args.scene, args, tmp)
         options = render_options(args, info)
         folder = options["out_dir"] = output_folder(args.out)
         refuse_other_files(folder)
@@ -752,7 +759,8 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     def blender(p):
-        p.add_argument("--blender", metavar="PATH", help="the Blender to use (default: the newest one)")
+        p.add_argument("--blender", metavar="PATH",
+                       help="the Blender to use (default: the newest one)")
         p.add_argument("--timeout", type=number(1), metavar="SECONDS",
                        help="stop the app when one run takes longer than this")
 
@@ -772,6 +780,8 @@ def build_parser():
         p.add_argument("--device", choices=("auto", "cpu", "gpu"), default="auto",
                        help="auto takes your GPU when Cycles can use it (default: auto)")
         p.add_argument("--threads", type=number(0), default=0, help="CPU threads, 0 for all")
+        p.add_argument("--allow-missing", action="store_true",
+                       help="render with the files that it finds")
 
     p = sub.add_parser("example", help="make a scene to try: a gold teapot that turns around")
     p.add_argument("out", metavar="SCENE",
@@ -806,8 +816,6 @@ def build_parser():
     p.add_argument("--format", choices=("png", "exr"), default="png",
                    help="exr is for compositing, with 16 bits for each color "
                         "(default: png)")
-    p.add_argument("--allow-missing", action="store_true",
-                   help="render with the files that it finds")
     common(p)
     p.set_defaults(func=cmd_film)
 

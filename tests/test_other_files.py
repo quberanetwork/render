@@ -304,7 +304,7 @@ class OtherFilesTest(unittest.TestCase):
         self.assertRegex(out, r"missing: .*wood\.png")
         code, _, err = tool("film", lonely, "--out", os.path.join(folder, "film"), *SMALL)
         self.assertEqual(code, 2)
-        self.assertIn("1 file is missing", err)
+        self.assertRegex(err, r"1 file is missing \(.*wood\.png\)\. Put it back, or add --allow")
         pictures, _ = self.film(lonely, os.path.join(folder, "film"), "--frames", "1",
                                 "--allow-missing")
         self.assert_good_picture(pictures[0])
