@@ -8,14 +8,14 @@ You need [git](https://git-scm.com/downloads), [Python](https://www.python.org/d
 
 In a terminal, these lines get the tool, make a scene with the Utah teapot, and render it:
 
-```sh
+```text
 git clone https://github.com/quberanetwork/render
 cd render
 python3 render example teapot.blend
 python3 render film teapot.blend --out teapot
 ```
 
-```console
+```text
 $ python3 render film teapot.blend --out teapot
 Scene     teapot.blend, 24 frames of 640 x 360 with 32 samples
 Machine   Apple M5 Ultra with Blender 5.2.3
@@ -33,7 +33,7 @@ For a Blender scene of your own, choose Cycles as the engine in Render Propertie
 
 Export your scene as USD or FBX, with its animation, cameras, lights and textures. Then render it, with the path of your file in place of `robot.usd`. Drag the file into the terminal to fill in its path:
 
-```sh
+```text
 python3 render film robot.usd --out robot
 ```
 
@@ -60,7 +60,7 @@ The tool adds what a file still needs: a camera that shows the whole model, and 
 
 `check` shows what is in a scene, what the tool adds, and whether it is ready to render:
 
-```console
+```text
 $ python3 render example teapot.glb
 Saved teapot.glb, a gold teapot that turns around in 24 frames
 $ python3 render check teapot.glb
@@ -87,7 +87,7 @@ It also lists missing textures, and names the [render engine](docs/engine-ids.md
 
 `estimate` renders the first, the middle and the last frame to work out the total time:
 
-```console
+```text
 $ python3 render estimate teapot.blend
 Scene     teapot.blend, 24 frames of 640 x 360 with 32 samples
 Machine   Apple M5 Max with Blender 5.2.3
@@ -118,7 +118,7 @@ Film      about 21s to render 24 frames
 
 `pack` saves a copy of your scene as one `.blend`, with its textures, fonts and sounds inside:
 
-```console
+```text
 $ python3 render pack teapot.glb --out from-gltf
 Packed teapot.glb into from-gltf/teapot.blend
   added: soft light from a studio

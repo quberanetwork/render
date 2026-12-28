@@ -74,7 +74,7 @@ def comparable(text):
 @unittest.skipUnless(os.path.exists(README), "the image holds no README")
 class ReadmeTest(unittest.TestCase):
     def test_every_command_prints_what_the_page_shows(self):
-        shown = "".join(re.findall(r"```console\n(.*?)```", page(), re.S))
+        shown = "".join(re.findall(r"```text\n(\$ .*?)```", page(), re.S))
         steps = re.findall(r"^\$ (.*)\n((?:(?!\$ ).*\n)*)", shown, re.M)
         self.assertEqual(len(steps), 5)
         small = ["--resolution", "64x36", "--samples", "1"]
