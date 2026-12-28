@@ -163,6 +163,7 @@ for frame in frames:
     found.append(state)
 facts = {"states": found, "size": [scene.render.resolution_x, scene.render.resolution_y],
          "world": [node.bl_idname for node in scene.world.node_tree.nodes] if scene.world else None,
+         "faint": scene.eevee.light_threshold,
          "loose": len(bpy.data.cache_files) + len(bpy.data.libraries) + sum(
              1 for image in bpy.data.images if image.source in ("FILE", "TILED")
              and not image.packed_files) + sum(1 for cloud in bpy.data.volumes if cloud.filepath),
@@ -302,12 +303,12 @@ def quaternion(angle):
     return "(%.9g, %.9g, 0, 0)" % (math.cos(angle / 2), math.sin(angle / 2))
 
 
-def skinned(size, forms=False):
+def skinned(size, forms=False, moves=None):
     """A box on two bones. Each bone has SIZE when it rests, and the second one turns."""
     rest = [turned(0, size), turned(0.3, (1, 1, 1), (0, 0, 1 / size[2]))]
     bind = [rest[0], [[sum(rest[1][r][k] * rest[0][k][c] for k in range(4)) for c in range(4)]
                       for r in range(4)]]
-    moves = {frame: 0.3 + 0.1 * (frame - 1) for frame in range(1, 13)}
+    moves = moves or {frame: 0.3 + 0.1 * (frame - 1) for frame in range(1, 13)}
     more = """
         uniform token[] skel:joints = ["a", "a/b"]
         int[] primvars:skel:jointIndices = [1,1,1,1,0,0,0,0] (elementSize = 1; interpolation = "vertex")
@@ -867,6 +868,80 @@ class ConvertTest(unittest.TestCase):
         for state, view in zip(found["states"], (40, 30, 20)):
             self.assertAlmostEqual(state["lens"], 2 * math.tan(math.radians(view / 2)), 3)
 
+    def test_movement_with_few_keys_in_fbx(self):
+        """Blender only looks at the keys of a thing. A wheel with a key for each full turn stands
+        still then, and what starts slowly goes at one speed. The keys that the converter adds stand
+        in another place in the binary form, and there the newest files count in larger numbers."""
+        text, frames = fbx(few=True), (0, 3, 6, 11, 12, 18, 24)
+        for name, data in (("text", text), ("binary", binary(text)), ("new", binary(text, 7500))):
+            with self.subTest(name=name):
+                report, found = self.scene("few-%s.fbx" % name, data, frames)
+                self.assertEqual(report["program"], "3ds Max")
+                first = found["states"][0]["shapes"]["Big"]
+                for frame, state in zip(frames, found["states"]):
+                    turn = math.radians(30 * frame)
+                    self.assert_same_points(state["shapes"]["Big"], [
+                        (x * math.cos(turn) - y * math.sin(turn) + 0.025 * frame,
+                         x * math.sin(turn) + y * math.cos(turn), z) for x, y, z in first], 1e-4)
+                    box, share = state["shapes"]["Few"], frame / 24
+                    lean = {0: 0, 3: 0.15625, 6: 1.25, 11: 7.70255, 12: 10, 18: 58.75, 24: 100}
+                    for n, wanted in enumerate((1.2 + 3 * share ** 2 - 2 * share ** 3,
+                                                -1.0 * (frame >= 12), 0.2 + lean[frame] / 100)):
+                        self.assertAlmostEqual(sum(point[n] for point in box) / 8, wanted, 3)
+
+    def test_bones_with_few_keys_in_usd(self):
+        """However large a turn is, a bone makes it at one speed from key to key."""
+        angles = {frame: 0.3 + 0.25 * (frame - 1) for frame in range(1, 13)}
+        frames = (1, 3, 5, 9, 12)
+        many = self.write("many.usda", usd(skinned((1, 1, 1), moves=angles)))
+        _, found = self.scene("few.usda", usd(skinned((1, 1, 1), moves={
+            frame: angles[frame] for frame in (1, 12)})), frames)
+        for here, there in zip(found["states"], self.usd_points(many, frames)):
+            self.assert_same_points(here["shapes"]["Skin"], there["Skin"], 1e-3)
+
+    def test_movement_with_few_keys_in_gltf(self):
+        """A turn of 160 degrees from key to key goes at one speed, and a curve bends as it says."""
+        turns = [part for angle in (0, 160, 320) for part in (
+            0, math.sin(math.radians(angle / 2)), 0, math.cos(math.radians(angle / 2)))]
+        bends = [0, 0, 0, 1, 0, 0, 0, 3, 0, 0, -2, 0, 2, 1, 0, 0, 0, 0]  # in, place, out; two keys
+        lists = [("SCALAR", [0, 0.5, 1]), ("VEC4", turns), ("SCALAR", [0, 1]), ("VEC3", bends)]
+        scene = json.loads(gltf(None))
+        for kind, numbers in lists:
+            data = struct.pack("<%df" % len(numbers), *numbers)
+            scene["buffers"].append({"byteLength": len(data), "uri": (
+                "data:application/octet-stream;base64," + base64.b64encode(data).decode())})
+            scene["bufferViews"].append({"buffer": len(scene["buffers"]) - 1,
+                                         "byteLength": len(data)})
+            scene["accessors"].append({
+                "bufferView": len(scene["bufferViews"]) - 1, "componentType": 5126, "type": kind,
+                "count": len(numbers) // {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[kind],
+                **({"min": [min(numbers)], "max": [max(numbers)]} if kind == "SCALAR" else {})})
+        scene["animations"] = [{"samplers": [
+            {"input": 2, "output": 3}, {"input": 4, "output": 5, "interpolation": "CUBICSPLINE"}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}},
+                         {"sampler": 1, "target": {"node": 0, "path": "translation"}}]}]
+        frames = (0, 3, 6, 12, 15, 24)
+        _, found = self.scene("few.gltf", json.dumps(scene), frames)
+        for frame, state in zip(frames, found["states"]):
+            x, angle = frame / 24, math.radians(320 * frame / 24)
+            place = [(2 * x ** 3 - 3 * x ** 2 + 1) * a + (3 * x ** 2 - 2 * x ** 3) * b
+                     + (x ** 3 - 2 * x ** 2 + x) * c + (x ** 3 - x ** 2) * d
+                     for a, b, c, d in ((1, 2, 0, 0), (0, 1, 3, -2), (0, 0, 0, 0))]
+            points = state["shapes"][next(iter(state["shapes"]))]
+            for point, (right, high) in zip(points, ((0, 0), (1, 0), (0, 1))):
+                self.assert_same_points([point], [(
+                    place[0] + right * math.cos(angle), right * math.sin(angle), place[1] + high)],
+                    1e-3)
+
+    def test_a_skin_on_the_top_of_its_skeleton(self):
+        """For Blender the top is not a bone, so half of this skin would hang on nothing."""
+        _, found = self.scene("top.fbx", binary(fbx(top=True)), (0, 12, 24))
+        first = found["states"][0]["shapes"]["Skin"]
+        self.assertGreater(len(found["states"][0]["shapes"]["Round"]), 8)  # made round, no skin
+        for frame, state in zip((0, 12, 24), found["states"]):
+            self.assert_same_points(state["shapes"]["Skin"], [
+                (x + 0.0125 * frame, y, z) for x, y, z in first], 1e-4)
+
     # Materials and light --------------------------------------------------------------------
 
     def test_materials_of_other_render_programs(self):
@@ -1163,6 +1238,23 @@ class ConvertTest(unittest.TestCase):
             lamps.append(found["states"][0]["lamps"]["Sun"][0])
         self.assertLess(abs(lamps[0] / lamps[1] - 1), 0.1, lamps)
 
+    def test_a_flat_lamp_that_grows(self):
+        """Each part of its surface gives light, so six times the surface is six times the light.
+        EEVEE leaves out a lamp that is weak for its distance, unless it is told not to."""
+        _, found = self.scene("flat.usda", usd(box() + """
+    def RectLight "Lamp"
+    {
+        float inputs:intensity = 3
+        float inputs:height = 0.5
+        double3 xformOp:translate = (0, 0, 4)
+        float3 xformOp:scale.timeSamples = { 1: (2, 1, 1), 12: (4, 3, 1) }
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+"""), (1, 12))
+        first, last = (state["lamps"]["Lamp"][0] for state in found["states"])
+        self.assertAlmostEqual(last / first, 6, 3)
+        self.assertLess(found["faint"], 2e-4)
+
     def test_a_part_that_is_not_there(self):
         """The rest of the scene still comes, and the report names the part."""
         parts = '\n    def "Tree" (references = @parts/tree.usda@) {}'
@@ -1415,10 +1507,55 @@ def gltf(picture, nodes=None, count=3, material="Look"):
     return json.dumps(scene)
 
 
-def fbx(view=False):
+def binary(text, version=7400):
+    """The same FBX file in its binary form."""
+    lines = iter([line.strip() for line in text.splitlines()])
+    form = "<QQQB" if version >= 7500 else "<IIIB"
+    head, lists = struct.calcsize(form), {
+        "KeyTime": "q", "KeyValueFloat": "f", "KeyAttrDataFloat": "f", "PolygonVertexIndex": "i",
+        "KeyAttrFlags": "i", "KeyAttrRefCount": "i", "Indexes": "i"}
+
+    def value(part):
+        if part.startswith('"'):
+            part = "\0\1".join(reversed(part[1:-1].split("::"))).encode()
+            return b"S" + struct.pack("<I", len(part)) + part
+        whole = re.fullmatch(r"-?\d+", part)
+        return struct.pack("<cq", b"L", int(part)) if whole else struct.pack(
+            "<cd", b"D", float(part))
+
+    def entries(place):
+        found = b""
+        for line in lines:
+            if line == "}":
+                break
+            name, colon, rest = line.partition(":")
+            if not colon or line.startswith(";"):
+                continue
+            opens, rest = rest.endswith("{"), rest.strip("{ ")
+            if rest.startswith("*"):
+                numbers, kind = next(lines)[3:].split(","), lists.get(name, "d")
+                next(lines)
+                opens, count, values = False, 1, struct.pack(
+                    "<cIII%d%s" % (len(numbers), kind), kind.replace("q", "l").encode(),
+                    len(numbers), 0, len(numbers) * struct.calcsize(kind),
+                    *[float(number) if kind in "fd" else int(number) for number in numbers])
+            else:
+                parts = re.findall(r'"[^"]*"|[^\s,]+', rest)
+                count, values = len(parts), b"".join(map(value, parts))
+            start = place + len(found) + head + len(name) + len(values)
+            inside = entries(start) + bytes(head) if opens else b""
+            found += struct.pack(form, start + len(inside), count, len(values), len(name)) + (
+                name.encode() + values + inside)
+        return found
+
+    return b"Kaydara FBX Binary  \0\x1a\0" + struct.pack("<I", version) + entries(27) + bytes(head)
+
+
+def fbx(view=False, few=False, top=False):
     """A small FBX file in its text form, as Maya and 3ds Max write it: two boxes, a hidden box with
     another one on it, a lamp that fades, a camera with a target, and a shape in three levels of
-    detail."""
+    detail. A camera that says how much it sees, movement with few keys, and a skin that hangs on
+    the top of a skeleton come with it on request."""
     tick, objects, links = 46186158000 // 24, [], []
     corners = [(x, y, z) for z in (-1, 1) for y in (-1, 1) for x in (-1, 1)]
     index = "0,2,3,-2,4,5,7,-7,0,1,5,-5,2,6,7,-4,0,4,6,-3,1,3,7,-6"
@@ -1435,16 +1572,18 @@ def fbx(view=False):
             '"Lcl Translation", "Lcl Translation", "", "A",%g,%g,%g' % place, *more))
         links.append('"OO",%d,%d' % (number, parent))
 
-    def shape(number, name, size, place, parent=0, *more):
+    def shape(number, name, size, place, parent=0, *more, smooth=0):
         points = ",".join(str(part * size / 2) for corner in corners for part in corner)
         add(number + 1, "Geometry", "Mesh", ("Geometry", name), (
             "\t\tVertices: *24 {\n\t\t\ta: %s\n\t\t}\n\t\tPolygonVertexIndex: *24 {\n\t\t\ta: %s\n"
-            "\t\t}\n\t\tGeometryVersion: 124" % (points, index)))
+            "\t\t}\n\t\tGeometryVersion: 124\n\t\tSmoothness: %d\n\t\tPreviewDivisionLevels: 1\n"
+            "\t\tRenderDivisionLevels: 1" % (points, index, smooth)))
         model(number, name, "Mesh", place, parent, *more)
         links.append('"OO",%d,%d' % (number + 1, number))
         links.append('"OO",90,%d' % number)
 
-    def change(number, owner, setting, parts, how=4):
+    def change(number, owner, setting, parts, *how):
+        how = how or (4,)
         add(number, "AnimationCurveNode", "", ("AnimCurveNode", setting), settings(*(
             '"d|%s", "Number", "", "A",%g' % (part, keys[0][1]) for part, keys in parts.items())))
         links.append('"OO",%d,81' % number)
@@ -1456,7 +1595,7 @@ def fbx(view=False):
                 "\n\t\t}\n\t\tKeyAttrDataFloat: *4 {\n\t\t\ta: 0,0,0,0\n\t\t}\n\t\tKeyAttrRefCount:"
                 " *1 {\n\t\t\ta: %d\n\t\t}" % (
                     len(keys), ",".join(str(frame * tick) for frame, _ in keys), len(keys),
-                    ",".join(str(value) for _, value in keys), how, len(keys))))
+                    ",".join(str(value) for _, value in keys), how[n % len(how)], len(keys))))
             links.append('"OP",%d,%d, "d|%s"' % (number + n + 1, number, part))
 
     add(80, "AnimationStack", "", ("AnimStack", "Take 001"), settings(
@@ -1498,6 +1637,30 @@ def fbx(view=False):
     change(360, 90, "TransparencyFactor", {"TransparencyFactor": [(0, 0), (24, 0.5)]})
     if view:
         change(370, 211, "FieldOfView", {"FieldOfView": [(0, 40), (24, 20)]})
+    if few:  # straight for two turns; slow at both ends, bent by itself, and held
+        change(380, 100, "Lcl Rotation", {"X": [(0, 0)], "Y": [(0, 0), (24, 720)], "Z": [(0, 0)]})
+        shape(400, "Few", 40, (120, 20, 0))
+        change(410, 400, "Lcl Translation", {
+            "X": [(0, 120), (24, 220)], "Y": [(0, 20), (12, 30), (24, 120)],
+            "Z": [(0, 0), (12, 100), (24, 100)]}, 0x408, 0x6108, 2)
+    if top:
+        model(500, "Top", "Null", (0, 0, 0))
+        model(510, "Bone", "LimbNode", (0, 0, 0), 500)
+        add(511, "NodeAttribute", "LimbNode", ("NodeAttribute", "Bone"),
+            '\t\tTypeFlags: "Skeleton"')
+        shape(520, "Skin", 40, (0, 0, 0))
+        shape(560, "Round", 40, (0, 0, 90), smooth=2)
+        add(530, "Deformer", "Skin", ("Deformer", ""), "\t\tVersion: 101")
+        links += ['"OO",511,510', '"OO",530,521']
+        for number, bone in ((531, 500), (532, 510)):
+            same = ",".join(str(float(n % 5 == 0)) for n in range(16))
+            add(number, "Deformer", "Cluster", ("SubDeformer", ""), "\t\tVersion: 100" + "".join(
+                "\n\t\t%s: *%d {\n\t\t\ta: %s\n\t\t}" % (name, numbers.count(",") + 1, numbers)
+                for name, numbers in (
+                    ("Indexes", "0,1,2,3,4,5,6,7"), ("Weights", "0.5" + 7 * ",0.5"),
+                    ("Transform", same), ("TransformLink", same))))
+            links += ['"OO",%d,530' % number, '"OO",%d,%d' % (bone, number)]
+        change(540, 510, "Lcl Translation", {"X": slide})
     return """; FBX 7.4.0 project file
 FBXHeaderExtension:  {
 	FBXHeaderVersion: 1003

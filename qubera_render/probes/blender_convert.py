@@ -25,6 +25,7 @@ This file stands on its own: it imports nothing else from this project.
 import base64
 import faulthandler
 import importlib.util
+import itertools
 import json
 import math
 import mmap
@@ -52,10 +53,11 @@ PICTURES = {
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".hdr", ".tga", ".bmp", ".webp", ".psd",
     ".dds", ".jp2", ".tx", ".gif", ".sgi", ".rgb", ".cin", ".dpx",
 }
-VERSION = 7
+VERSION = 8
 MAX_BYTES = 4 * 2 ** 30  # of a scene with everything beside it
 MAX_FILES = 20000
 MAX_FRAMES = 100000
+MAX_KEYS = 20000000  # that we add to the curves of one file
 MAX_BAKE = 3 * 2 ** 30  # bytes of moving points that go into one .blend
 SAMPLES = 256
 OTHER_FILE = "Save your scene as USD or FBX, then use that file."
@@ -390,11 +392,12 @@ def program_in(text, version=None):
 class Node:
     """One entry of an FBX file: its name, its values, and what is inside it."""
 
-    __slots__ = ("name", "values", "places", "inside", "span")
+    __slots__ = ("name", "values", "places", "inside", "span", "edges")
 
     def __init__(self, name):
         self.name, self.values, self.places, self.inside = name, [], [], []
         self.span = None  # where the inside stands in the file, when it was not read
+        self.edges = None  # where all of it stands, in the binary form
 
     def all(self, name):
         return [node for node in self.inside if node.name == name]
@@ -455,9 +458,9 @@ def _read_fbx_binary(data):
                 break
             if end <= place or end > len(data) or depth > 64:
                 raise ValueError("an entry runs past the end")
-            place += size
-            node = Node(data[place:place + length].decode("utf-8", "replace"))
-            place += length
+            node = Node(data[place + size:place + size + length].decode("utf-8", "replace"))
+            node.edges = place, end
+            place += size + length
             found.append(node)
             for _ in range(values):
                 kind = data[place:place + 1]
@@ -645,8 +648,202 @@ def prepare_fbx(path, folder, work, report):
                 place, length, _ = link.places[3] or (0, 0, 0)
                 copy.seek(place)
                 copy.write(b"-" * length)
+    fbx_fill(root, path, target)
     facts = {"root": root, "pictures": pictures}
     return target, facts
+
+
+def fbx_curve(lists, second, at, held=False):
+    """What a curve of an FBX file says at some moments, in seconds. From one key to the next it is
+    held, goes straight, or bends. The bend was drawn by hand, or follows from the keys around it.
+    The numbers are those of the format: 2 held, 4 straight, 0x200 three settings, 0x400 by hand."""
+    times = np.asarray(lists.get("KeyTime", ()), float) / second
+    values = np.asarray(lists.get("KeyValueFloat", ()), float)
+    size = len(times)
+    if not size or size != len(values):
+        return None
+    if size == 1:
+        return np.full(len(at), values[0])
+    about = np.asarray(lists.get("KeyAttrDataFloat", ()), float)
+    count = np.asarray(lists.get("KeyAttrRefCount", ()), np.int64)
+    flags = np.asarray(lists.get("KeyAttrFlags", ()), np.int64)
+    if len(flags) and len(count) == len(flags) and len(about) == 4 * len(flags) and (
+            count.min() >= 0 and count.sum() == size):
+        flags, about = np.repeat(flags, count), np.repeat(about.reshape(-1, 4), count, axis=0)
+    else:
+        flags, about = np.full(size, 0x6108), np.zeros((size, 4))
+    flags, about = np.full(size, 2) if held else flags, np.nan_to_num(about)
+    # How far the handles of a bend reach: two small numbers, packed in one.
+    packed = np.where(np.abs(about[:, 2]) >= 1, about[:, 2], 0).astype(np.int64).astype(np.int32)
+    packed = np.where(packed, packed, about[:, 2].astype(np.float32).view(np.int32))
+    reach = np.clip(np.ascontiguousarray(packed).view(np.int16).reshape(-1, 2) / 9999, 1e-3, 1)
+    after = np.where(flags & 0x1000000, reach[:, 0], 1 / 3)
+    before = np.full(size, 1 / 3)
+    before[1:] = np.where(flags[:-1] & 0x2000000, reach[:-1, 1], 1 / 3)
+    # How steep the curve is where it comes in, and where it goes out.
+    wide = np.maximum(np.diff(times), 1e-9)
+    slope = np.diff(values) / wide
+    come, go = np.zeros(size), about[:, 0].copy()
+    come[1:] = about[:-1, 1]
+    lean = np.zeros(size)
+    lean[1:-1] = (values[2:] - values[:-2]) / np.maximum(times[2:] - times[:-2], 1e-9)
+    if size > 2:  # it does not go past its neighbors
+        side = np.where(lean[1:-1] < 0, -1.0, 1.0)
+        most = np.minimum(np.maximum(side * slope[:-1] / before[1:-1], 0),
+                          np.maximum(side * slope[1:] / after[1:-1], 0))
+        kept = flags[1:-1] & 0x5000 > 0
+        lean[1:-1] = np.where(kept, side * np.minimum(np.abs(lean[1:-1]), most), lean[1:-1])
+    for end, near in ((0, 0), (-1, -1)):
+        lean[end] = 0 if flags[end] & 0x5000 else slope[near]
+    auto = (flags & 8 > 0) & (flags & 0x600 == 0)
+    come, go = np.where(auto, lean, come), np.where(auto, lean, go)
+    left, right = np.r_[slope[0], slope], np.r_[slope, slope[-1]]
+    three = (flags & 8 > 0) & (flags & 0x600 == 0x200)
+    tight, broken, lop = about[:, 0], about[:, 1], about[:, 2]
+    half = (1 - tight) / 2
+    come = np.where(three, half * ((1 + lop) * (1 - broken) * left
+                                   + (1 - lop) * (1 + broken) * right), come)
+    go = np.where(three, half * ((1 + lop) * (1 + broken) * left
+                                 + (1 - lop) * (1 - broken) * right), go)
+    n = np.clip(np.searchsorted(times, at + 1e-6, "right") - 1, 0, size - 2)
+    x = np.clip((at - times[n]) / wide[n], 0, 1)
+    start, stop, one, two = values[n], values[n + 1], after[n], 1 - before[n + 1]
+    low, high = np.zeros(len(at)), np.ones(len(at))
+    for _ in range(40):  # the place along the bend that lies above this moment
+        u = (low + high) / 2
+        early = 3 * (1 - u) ** 2 * u * one + 3 * (1 - u) * u ** 2 * two + u ** 3 < x
+        low, high = np.where(early, u, low), np.where(early, high, u)
+    u = (low + high) / 2
+    bent = ((1 - u) ** 3 * start + 3 * (1 - u) ** 2 * u * (start + go[n] * wide[n] * one)
+            + 3 * (1 - u) * u ** 2 * (stop - come[n + 1] * wide[n] * (1 - two)) + u ** 3 * stop)
+    done = at >= times[n + 1] - 1e-6
+    stays = np.where(done | (flags[n] & 0x100 > 0) & (at > times[n] + 1e-6), stop, start)
+    found = np.where(flags[n] & 2, stays, np.where(flags[n] & 4, start + (stop - start) * x, bent))
+    return np.where(at <= times[0], values[0], np.where(at >= times[-1], values[-1], found))
+
+
+def fbx_fill(root, path, target):
+    """Blender looks at a moving thing only where that has keys, and goes straight from one to the
+    next. A wheel with a key for each full turn then stands still, and nothing starts slowly. So in
+    our copy of the file, curves with few keys get one on every frame."""
+    objects, rate, second = root.get("Objects"), fbx_rate(root) or 30, fbx_second(root)
+    curves = {node.values[0]: node for node in objects.all("AnimationCurve")
+              if node.values and node.span} if objects else {}
+    links = list(fbx_links(root)) if curves else ()
+    turning = {child for child, _, what in links if str(what).endswith("Rotation")}
+    turning = {child for child, parent, _ in links if parent in turning}
+    fuller, room = {}, MAX_KEYS
+    for number, node in curves.items():
+        lists = fbx_lists(path, node)
+        times = np.asarray(lists.get("KeyTime", ()), float) / second
+        values = np.asarray(lists.get("KeyValueFloat", ()), float)
+        if len(times) < 2 or len(times) != len(values) or not (np.diff(times) > 0).all():
+            continue
+        steps = np.diff(times) * rate
+        whole = np.ceil(times[1:] * rate - 0.01) - np.floor(times[:-1] * rate + 0.01) > 1
+        if not whole.any() or np.ptp(times) * rate > MAX_FRAMES:
+            continue  # there is a key on every frame
+        # Two keys with the same value can still have a bend between them.
+        tenths = times[:-1, None] + np.diff(times)[:, None] * np.linspace(0, 1, 11)
+        said = fbx_curve(lists, second, tenths.ravel()).reshape(tenths.shape)
+        straight = values[:-1, None] + np.diff(values)[:, None] * np.linspace(0, 1, 11)
+        small, turns = 1e-5 * np.ptp(said), number in turning
+        needs = whole & ((np.abs(said - straight).max(axis=1) > small) | (
+            turns & (np.ptp(said, axis=1) > small)))
+        if not needs.any():
+            continue
+        extra = []
+        for n in np.flatnonzero(needs):
+            fine = 1  # less than a quarter turn from key to key, so that the way round is clear
+            if turns:
+                fine = min(16, math.ceil(np.abs(np.diff(said[n])).max() * 10 / steps[n] / 90)) or 1
+            first, last = times[n] * rate * fine, times[n + 1] * rate * fine
+            extra.append(np.arange(math.floor(first + 0.01) + 1, math.ceil(last - 0.01))
+                         / fine / rate)
+        moments = np.unique(np.concatenate([times, *extra]))
+        room -= len(moments)
+        if room < 0:
+            break
+        fuller[number] = moments, fbx_curve(lists, second, moments)
+    if fuller:
+        fbx_write(root, target, curves, {number: {
+            "KeyTime": np.round(moments * second).astype("<i8"), "KeyValueFloat": values.astype(
+                "<f4"), "KeyAttrFlags": np.array([0x2104], "<i4"), "KeyAttrDataFloat": np.zeros(
+                4, "<f4"), "KeyAttrRefCount": np.array([len(moments)], "<i4")}
+            for number, (moments, values) in fuller.items()})
+
+
+def fbx_write(root, target, curves, lists):
+    """Give curves in an FBX file other lists of keys: {number: {"KeyTime": [...], ...}}."""
+    if curves[next(iter(lists))].edges is None:  # the text form
+        with open(target, "rb") as f:
+            data = f.read()
+        with open(target, "wb") as f:
+            place = 0
+            for number in sorted(lists, key=lambda number: curves[number].span):
+                start, stop = curves[number].span
+                f.write(data[place:start] + b"\t\tDefault: 0\n\t\tKeyVer: 4009\n")
+                for name, numbers in lists[number].items():
+                    f.write(b"\t\t%s: *%d {\n\t\t\ta: %s\n\t\t}\n" % (
+                        name.encode(), len(numbers), ",".join(
+                            repr(value) for value in numbers.tolist()).encode()))
+                place = stop
+            f.write(data[place:])
+        return
+    form = "<QQQB" if root.values[0] >= 7500 else "<IIIB"
+    head = struct.calcsize(form)
+
+    def entry(place, name, count, values, inside=()):
+        start = place + head + len(name) + len(values)
+        within = b""
+        for one in inside:
+            within += entry(start + len(within), *one)
+        within += b"\0" * head if inside else b""
+        return struct.pack(form, start + len(within), count, len(values), len(name)) + (
+            name + values + within)
+
+    # The new curves come after all other objects. The old ones stay where they are, under a number
+    # that nothing asks for, so that only what follows has to move up.
+    objects = root.get("Objects")
+    taken = {node.values[0] for node in objects.inside if node.values}
+    spare = (number for number in itertools.count(1) if number not in taken)
+    start = objects.edges[1] - head
+    with open(target, "r+b") as f:
+        f.seek(start)
+        rest = bytearray(f.read())
+        if any(rest[:head]):
+            return
+        for number in lists:
+            node = curves[number]
+            f.seek(node.edges[0] + head + len(node.name) + 1)
+            f.write(struct.pack("<q", next(spare)))
+        f.seek(start)
+        place = start
+        for number, held in lists.items():
+            parts = [(b"Default", 1, b"D" + bytes(8)),
+                     (b"KeyVer", 1, b"I" + struct.pack("<i", 4009))]
+            parts += [(name.encode(), 1, {"i8": b"l", "f4": b"f", "i4": b"i"}[
+                numbers.dtype.str[1:]] + struct.pack("<III", len(numbers), 0, numbers.nbytes)
+                + numbers.tobytes()) for name, numbers in held.items()]
+            place += f.write(entry(place, b"AnimationCurve", 3, b"L" + struct.pack("<q", number)
+                                   + b"S" + struct.pack("<I", 11) + b"\0\x01AnimCurve"
+                                   + b"S" + bytes(4), parts))
+        grown = place - start
+
+        def move(place, stop):
+            while place + head <= stop:
+                end, _, long, length = struct.unpack_from(form, rest, place - start)
+                if not end:
+                    break
+                struct.pack_into(form[:2], rest, place - start, end + grown)
+                if place + head + length + long < end:
+                    move(place + head + length + long, end)
+                place = end
+
+        move(objects.edges[1], start + len(rest))
+        f.write(rest)
+        f.seek(objects.edges[0])
+        f.write(struct.pack(form[:2], objects.edges[1] + grown))
 
 
 FBX_RATES = {1: 120, 2: 100, 3: 60, 4: 50, 5: 48, 6: 30, 7: 30, 8: 30 / 1.001, 9: 30 / 1.001,
@@ -799,6 +996,7 @@ def import_fbx(path, folder, work, report, scene):
                 curve.data_path == "lens" for curve in curves_of(data)):  # the view says it, and
             film = data.sensor_width if mode == 1 else data.sensor_height  # not the lens
             data.lens = film / 2 / math.tan(math.radians(view) / 2)
+    fbx_skins(scene)
     fbx_levels(root)
     fbx_hidden(root, report.facts["program"])
     fbx_colors(root, report.facts["program"])
@@ -966,6 +1164,24 @@ def fbx_owned(root, kind):
     return found
 
 
+def fbx_skins(scene):
+    """A skin can also hang on the top of its skeleton, as with Biped in 3ds Max. For Blender that
+    is not a bone but the skeleton itself, and it leaves out that part of the skin. So give it a
+    bone of its own, which stands still in the skeleton."""
+    missing = set()
+    for owner in things(scene, "MESH"):
+        for modifier in owner.modifiers:
+            skeleton = modifier.object if modifier.type == "ARMATURE" else None
+            name = re.sub(r"\.\d{3}$", "", skeleton.name) if skeleton else ""
+            if name and name in owner.vertex_groups and name not in skeleton.data.bones:
+                missing.add((skeleton, name))
+    for skeleton, name in sorted(missing, key=lambda pair: pair[0].name):
+        bpy.context.view_layer.objects.active = skeleton
+        bpy.ops.object.mode_set(mode="EDIT")
+        skeleton.data.edit_bones.new(name).tail = 0, 0, 1
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+
 def fbx_levels(root):
     """A shape can be in the file a few times, for near and for far. Keep the one for near."""
     objects = root.get("Objects") or Node("")
@@ -1123,39 +1339,15 @@ def fbx_curves(root, path, rate, frames, played, only):
         for part in ("X", "Y", "Z") if what.endswith("Color") else (what,):
             curve = parts[child].get(part)
             lists = fbx_lists(path, curve) if curve is not None and curve.span else {}
-            times, values = lists.get("KeyTime", ()), lists.get("KeyValueFloat", ())
-            if len(times) and len(times) == len(values):
-                flags = int(lists["KeyAttrFlags"][0]) if len(lists.get("KeyAttrFlags", ())) else 8
-                times, values = np.array(times) / second, np.array(values, float)
-                if what == "Visibility" or flags & 2:  # held from key to key
-                    there = np.searchsorted(times, at + 1e-6, "right") - 1
-                    columns.append(values[np.clip(there, 0, len(times) - 1)])
-                else:
-                    columns.append(np.interp(at, times, values) if flags & 4 else smooth(
-                        times, values, at))
+            values = fbx_curve(lists, second, at, held=what == "Visibility")  # there or not
+            if values is not None:
+                columns.append(values)
             else:
                 said = owner.properties().get(what) or [0, 0, 0]
                 columns.append(np.full(len(at), float(said[min(len(columns), len(said) - 1)])))
         if any(np.ptp(column) > 1e-6 for column in columns):
             found.setdefault((kind, name, what), np.column_stack(columns))
     return found
-
-
-def smooth(times, values, at):
-    """The value of a curve at some moments: a smooth way that does not go past its keys."""
-    if len(times) < 2:
-        return np.full(len(at), values[0])
-    wide = np.maximum(np.diff(times), 1e-9)
-    slope = np.diff(values) / wide
-    lean = np.zeros(len(times))
-    same = slope[:-1] * slope[1:] > 0
-    lean[1:-1][same] = 2 * slope[:-1][same] * slope[1:][same] / (slope[:-1] + slope[1:])[same]
-    at = np.clip(at, times[0], times[-1])
-    n = np.clip(np.searchsorted(times, at, "right") - 1, 0, len(wide) - 1)
-    x = (at - times[n]) / wide[n]
-    return ((2 * x ** 3 - 3 * x ** 2 + 1) * values[n] + (3 * x ** 2 - 2 * x ** 3) * values[n + 1]
-            + (x ** 3 - 2 * x ** 2 + x) * wide[n] * lean[n]
-            + (x ** 3 - x ** 2) * wide[n] * lean[n + 1])
 
 
 def come_and_go(seen, frames):
@@ -1549,6 +1741,7 @@ def import_usd(path, folder, work, report, scene):
     usd_loose(stage, frames)
     usd_skeletons(stage)
     usd_skins(stage)
+    usd_turns(stage)
     unseen = usd_visibility(stage, frames)
     usd_colors(stage)
     usd_subdivision(stage)
@@ -2116,6 +2309,28 @@ def usd_skeletons(stage):
                         "skel:joints").HasAuthoredValue():
                     UsdSkel.BindingAPI.Apply(prim).CreateJointsAttr(order.Get())
                 above = above.GetParent()
+
+
+def usd_turns(stage):
+    """A bone turns at one speed from key to key, but in Blender a large turn goes fast in its
+    middle. So a skeleton with few keys gets one on every frame."""
+    from pxr import UsdSkel
+    for prim in stage.TraverseAll():
+        if not prim.IsA(UsdSkel.Animation) or prim.IsInstanceProxy():
+            continue
+        turns = UsdSkel.Animation(prim).GetRotationsAttr()
+        times = turns.GetTimeSamples()
+        if len(times) < 2 or times[-1] - times[0] > MAX_FRAMES:
+            continue
+        extra, last = {}, np.array(turns.Get(times[0]))
+        for before, after in zip(times, times[1:]):
+            first, last = last, np.array(turns.Get(after))
+            inside = range(math.floor(before + 0.01) + 1, math.ceil(after - 0.01))
+            if inside and first.shape == last.shape and first.size and (  # 20 degrees or more
+                    np.abs((first * last).sum(axis=-1)).min() < math.cos(math.radians(10))):
+                extra.update({frame: turns.Get(frame) for frame in inside})
+        for frame, value in extra.items():
+            turns.Set(value, frame)
 
 
 # From the colors that a program works in to those of Blender, and the names of those colors.
@@ -3307,6 +3522,13 @@ def usd_lights(stage, made, frames, report):
         varying = [name for name in ("intensity", "exposure", "color", "colorTemperature",
                                      "enableColorTemperature")
                    if attribute(name) and attribute(name).ValueMightBeTimeVarying()]
+        flat, place = light.type == "AREA", UsdGeom.Imageable(prim)
+
+        def surface(frame):
+            """The size of a flat lamp at one moment, beside that of the first."""
+            sides = place.ComputeLocalToWorldTransform(frame)
+            return usd_area(kind, value, frame) * (
+                sides.GetRow3(0).GetLength() * sides.GetRow3(1).GetLength())
 
         def state(frame):
             """Color and strength at one moment."""
@@ -3339,16 +3561,25 @@ def usd_lights(stage, made, frames, report):
         was = light.energy, getattr(light, "exposure", 0.0), getattr(light, "normalize", True)
         if hasattr(light, "exposure"):
             light.exposure = 0.0
-        if hasattr(light, "normalize"):
-            light.normalize = shares
-        elif not shares:  # an older Blender only knows the light of the whole lamp
-            shares = None
-        states = [state(frame) for frame in (frames if varying else [first])]
+        if hasattr(light, "normalize"):  # for a flat lamp too, as EEVEE looks at the light of the
+            light.normalize = shares or flat  # whole lamp to say how far it reaches
+        if not shares and (flat or not hasattr(light, "normalize")):
+            shares = None  # and an older Blender knows nothing else
+        around = [surface(frame) for frame in frames] if flat else [1.0]
+        grows = max(around) - min(around) > 1e-6 * max(around) and min(around) > 0
+        states = [state(frame) for frame in (frames if varying or grows else [first])]
         strengths = [strength for _, strength in states]
         if shares is None:
             whole = 4 * math.pi * light.shadow_soft_size ** 2 if kind == "SphereLight" else (
                 usd_area(kind, value, first) * size ** 2)
+            if flat:
+                long = light.size_y if light.shape in ("RECTANGLE", "ELLIPSE") else light.size
+                whole = light.size * long * sizes[0] * sizes[1] * (
+                    math.pi / 4 if light.shape in ("DISK", "ELLIPSE") else 1)
             strengths = [strength * whole for strength in strengths]
+            if grows:
+                strengths = [strength * now / around[0] for strength, now in zip(
+                    strengths, around)]
         if report.facts["program"] == "Blender":  # it has its own way to write a lamp
             light.exposure, light.normalize = was[1:]
             strengths = [was[0] * strength / (strengths[0] or 1) for strength in strengths]
@@ -3553,6 +3784,107 @@ def join_movements(data):
     return len(rest) < len(listed) - 1
 
 
+def gltf_list(data, path, rest, number):
+    """The numbers of one list in a glTF file, with a row for each entry."""
+    accessor = data["accessors"][number]
+    kind = np.dtype({5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}[
+        accessor["componentType"]])
+    parts = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[accessor["type"]]
+    view = data["bufferViews"][accessor["bufferView"]]
+    step = view.get("byteStride") or parts * kind.itemsize
+    start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    size = step * (accessor["count"] - 1) + parts * kind.itemsize
+    uri = data["buffers"][view["buffer"]].get("uri")
+    if uri and uri.startswith("data:"):
+        held = base64.b64decode(uri.split(",", 1)[1])[start:start + size]
+    else:
+        source = path if uri is None else os.path.join(os.path.dirname(path),
+                                                       urllib.parse.unquote(uri))
+        with open(source, "rb") as f:
+            f.seek(start + (rest + 8 if uri is None else 0))
+            held = f.read(size)
+    found = np.ndarray((accessor["count"], parts), kind, held, 0, (step, kind.itemsize))
+    most = np.iinfo(kind).max if accessor.get("normalized") and kind.kind in "iu" else 1
+    return np.maximum(found.astype(float) / most, -1 if most > 1 else -np.inf)
+
+
+def gltf_fill(data, path, rest, rate):
+    """Blender goes from key to key in its own way: it leaves out how a curve bends, and a large
+    turn goes fast in its middle. So a movement with few keys gets one on every frame, where the
+    file says that it is. Returns whether there was any."""
+    made, blob, room = {}, bytearray(), MAX_KEYS
+    views, lists, changes = [], [], []
+
+    def keep(values, kind):
+        views.append({"buffer": len(data["buffers"]), "byteOffset": len(blob),
+                      "byteLength": values.size * 4})
+        lists.append({"bufferView": len(data["bufferViews"]) + len(views) - 1, "type": kind,
+                      "componentType": 5126, "count": values.size // {
+                          "SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[kind]})
+        if kind == "SCALAR":
+            lists[-1].update(min=[float(values.min())], max=[float(values.max())])
+        blob.extend(values.astype("<f4").tobytes())
+        return len(data["accessors"]) + len(lists) - 1
+
+    for animation in data.get("animations") or ():
+        for channel in animation["channels"]:
+            sampler = animation["samplers"][channel["sampler"]]
+            bends = sampler.get("interpolation") == "CUBICSPLINE"
+            turns = channel["target"].get("path") == "rotation"
+            if not bends and not (turns and sampler.get("interpolation", "LINEAR") == "LINEAR"):
+                continue
+            said = sampler["input"], sampler["output"], turns
+            if said not in made:
+                made[said] = None
+                times = gltf_list(data, path, rest, said[0])[:, 0].astype(np.float32).astype(float)
+                values = gltf_list(data, path, rest, said[1])
+                values = values.reshape(len(times), 3 if bends else 1, -1)
+                whole = np.ceil(times[1:] * rate - 0.01) - np.floor(times[:-1] * rate + 0.01) > 1
+                points = values[:, 1 if bends else 0]
+                if turns and not bends:  # up to 20 degrees there is nothing to see of it
+                    near = np.abs((points[1:] * points[:-1]).sum(axis=1))
+                    whole &= near < math.cos(math.radians(10))
+                if not whole.any() or not (np.diff(times) > 0).all() or (
+                        np.ptp(times) * rate > MAX_FRAMES):
+                    continue
+                first, last = math.ceil(times[0] * rate), math.floor(times[-1] * rate)
+                at = np.arange(first, last + 1) / rate
+                near = np.abs(at - times[np.searchsorted((times[1:] + times[:-1]) / 2, at)])
+                at = np.sort(np.concatenate([times, at[near > 1e-3 / rate]]))
+                room -= at.size * points.shape[1]
+                if room < 0:
+                    continue
+                n = np.clip(np.searchsorted(times, at, "right") - 1, 0, len(times) - 2)
+                wide = (times[n + 1] - times[n])[:, None]
+                x = (at - times[n])[:, None] / wide
+                start, stop = points[n], points[n + 1]
+                if bends:
+                    now = ((2 * x ** 3 - 3 * x ** 2 + 1) * start + (3 * x ** 2 - 2 * x ** 3) * stop
+                           + (x ** 3 - 2 * x ** 2 + x) * wide * values[n, 2]
+                           + (x ** 3 - x ** 2) * wide * values[n + 1, 0])
+                else:
+                    near = (start * stop).sum(axis=1, keepdims=True)
+                    stop, near = np.where(near < 0, -stop, stop), np.minimum(np.abs(near), 1)
+                    angle = np.maximum(np.arccos(near), 1e-6)
+                    now = (np.sin((1 - x) * angle) * start + np.sin(x * angle) * stop) / (
+                        np.sin(angle))
+                if turns:
+                    now /= np.maximum(np.linalg.norm(now, axis=1, keepdims=True), 1e-9)
+                made[said] = {"interpolation": "LINEAR", "input": keep(at, "SCALAR"), "output":
+                              keep(now, data["accessors"][said[1]]["type"])}
+            if made[said]:
+                changes.append((animation, channel, made[said]))
+    for animation, channel, sampler in changes:  # all of it, or nothing when something is wrong
+        animation["samplers"].append(dict(sampler))
+        channel["sampler"] = len(animation["samplers"]) - 1
+    if changes:
+        data["bufferViews"] += views
+        data["accessors"] += lists
+        data["buffers"].append({"byteLength": len(blob), "uri": (
+            "data:application/octet-stream;base64," + base64.b64encode(blob).decode())})
+    return bool(changes)
+
+
 def mend_gltf(path, work):
     """A copy as .glb without the mistakes that stop Blender: a way to go from key to key that
     does not exist, and skin that hangs on a bone that is not there."""
@@ -3659,6 +3991,12 @@ def import_gltf(path, folder, work, report, scene):
             if not found:
                 item.setdefault("name", plain)
             changed = True
+    rate = gltf_rate(data)
+    if gltf_is_whole(data, path, rest):
+        try:
+            changed = gltf_fill(data, path, rest, rate) or changed
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError, OSError):
+            pass  # Blender says what is wrong with it
     if changed:
         copy = os.path.join(work, "scene" + (".glb" if rest else ".gltf"))
         text = json.dumps(data).encode()
@@ -3682,7 +4020,7 @@ def import_gltf(path, folder, work, report, scene):
         raise Refuse("save this file again with PNG or JPEG textures, then use that file")
     how = {"disable_bone_shape": True, "import_pack_images": True,
            "import_select_created_objects": False}
-    set_rate(scene, gltf_rate(data))
+    set_rate(scene, rate)
     try:
         call(bpy.ops.import_scene.gltf, filepath=path, **how)
     except Refuse:  # mend the mistakes that some programs make, and try once more
@@ -3690,7 +4028,7 @@ def import_gltf(path, folder, work, report, scene):
         scene = bpy.context.scene
         scene.name = "Scene"
         settings(scene)
-        set_rate(scene, gltf_rate(data))
+        set_rate(scene, rate)
         call(bpy.ops.import_scene.gltf, filepath=mend_gltf(path, work), **how)
     if program == "Cinema 4D":
         for material in bpy.data.materials:
@@ -4884,18 +5222,22 @@ def real_lamps(about):
             light.size = 0.4 * away / unit
         else:
             light.shadow_soft_size = 0.02 * away
+        reach = 1.0
         if fades in (0, 1):
             if not light.node_tree:
                 light.use_nodes = True
             glow = next((node for node in light.node_tree.nodes
                          if node.bl_idname == "ShaderNodeEmission"), None)
             if glow:
+                # EEVEE does not look at nodes, and every lamp in it fades with its distance. So give
+                # the lamp the power that is right where the model stands, and take it off here.
+                reach = max(away, 1e-3) ** (2 - fades)
                 node = light.node_tree.nodes.new("ShaderNodeLightFalloff")
-                node.inputs["Strength"].default_value = 1.0
+                node.inputs["Strength"].default_value = 1.0 / reach
                 node.location = (glow.location[0] - 200, glow.location[1])
                 light.node_tree.links.new(node.outputs["Linear" if fades else "Constant"],
                                           glow.inputs["Strength"])
-        shine(light, strength, unit ** min(fades, 2) * (
+        shine(light, strength, reach * unit ** min(fades, 2) * (
             math.pi ** 2 if light.type == "AREA" else 4 * math.pi ** 2))
 
 
@@ -5167,6 +5509,7 @@ def settings(scene):
     scene.cycles.samples, scene.cycles.use_adaptive_sampling = SAMPLES, True
     scene.cycles.adaptive_threshold = 0.02
     scene.cycles.use_denoising = True
+    scene.eevee.light_threshold = 1e-4  # EEVEE leaves out a weak lamp at some distance
     for view in ("Khronos PBR Neutral", "AgX", "Standard"):
         try:
             scene.view_settings.view_transform = view
