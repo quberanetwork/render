@@ -53,7 +53,7 @@ PICTURES = {
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".hdr", ".tga", ".bmp", ".webp", ".psd",
     ".dds", ".jp2", ".tx", ".gif", ".sgi", ".rgb", ".cin", ".dpx",
 }
-VERSION = 9
+VERSION = 10
 MAX_BYTES = 4 * 2 ** 30  # of a scene with everything beside it
 MAX_FILES = 20000
 MAX_FRAMES = 100000
@@ -5525,6 +5525,7 @@ def settings(scene):
     scene.cycles.adaptive_threshold = 0.02
     scene.cycles.use_denoising = True
     scene.eevee.light_threshold = 1e-4  # EEVEE leaves out a weak lamp at some distance
+    scene.eevee.use_raytracing = True  # without it a coat mirrors a lamp behind something else
     for view in ("Khronos PBR Neutral", "AgX", "Standard"):
         try:
             scene.view_settings.view_transform = view

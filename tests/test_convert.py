@@ -168,7 +168,7 @@ for frame in frames:
 facts = {"states": found, "size": [scene.render.resolution_x, scene.render.resolution_y],
          "view": scene.view_settings.view_transform,
          "world": [node.bl_idname for node in scene.world.node_tree.nodes] if scene.world else None,
-         "faint": scene.eevee.light_threshold,
+         "faint": scene.eevee.light_threshold, "mirrors": scene.eevee.use_raytracing,
          "loose": len(bpy.data.cache_files) + len(bpy.data.libraries) + sum(
              1 for image in bpy.data.images if image.source in ("FILE", "TILED")
              and not image.packed_files) + sum(1 for cloud in bpy.data.volumes if cloud.filepath),
@@ -1094,7 +1094,8 @@ class ConvertTest(unittest.TestCase):
             self.assertAlmostEqual(found["FlatNoise"][y][x][0], wanted, 2)
 
     def test_relief_and_varnish_from_houdini(self):
-        """A bump from Houdini has a height in the units of the scene, and a varnish of its own."""
+        """A bump from Houdini has a height in the units of the scene, and a varnish of its own.
+        EEVEE only mirrors what is in the way of a lamp when it is told to."""
         text = usd("\n    def HoudiniLayerInfo \"HoudiniLayerInfo\" {}" + flat("Wood") + pattern(
             "Wood", color=("ND_constant_color3", {"color3f inputs:value": "(0.5, 0.2, 0.1)"}),
             grain=("ND_noise3d_float", {"float inputs:amplitude": "0.002"}),
@@ -1111,6 +1112,7 @@ class ConvertTest(unittest.TestCase):
                     "metersPerUnit = 1", "metersPerUnit = %g" % unit))
                 state = found["states"][0]
                 self.assertEqual(state["relief"]["Wood"], {"Normal": 3 * unit, "Coat Normal": unit})
+                self.assertTrue(found["mirrors"])
                 for here, there in zip(state["colors"]["Wood"]["Coat Tint"], (0.9, 0.6, 0.3)):
                     self.assertAlmostEqual(here, there, 4)
 
