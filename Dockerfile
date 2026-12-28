@@ -36,7 +36,8 @@ RUN set -eu; \
 COPY qubera_render /opt/qubera-render/qubera_render
 COPY tests /opt/qubera-render/tests
 RUN printf '#!/bin/sh\nexec python3 -m qubera_render "$@"\n' > /usr/local/bin/qubera-render \
- && chmod +x /usr/local/bin/qubera-render
+ && chmod +x /usr/local/bin/qubera-render \
+ && chmod -R a+rX /opt/qubera-render
 
 # The last line is for `docker run --gpus all`: the parts of the NVIDIA driver that Cycles needs.
 ENV PYTHONPATH=/opt/qubera-render \
