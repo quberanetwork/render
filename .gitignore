@@ -4,5 +4,8 @@ __pycache__/
 build/
 dist/
 *.blend1
-/demo/
 /frames/
+/from-gltf/
+/robot/
+/teapot*
+/textures/

@@ -5,7 +5,10 @@
 *.egg-info
 build
 dist
-demo
 frames
+from-gltf
+robot
+teapot*
+textures
 *.blend
 *.blend1

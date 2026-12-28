@@ -1,8 +1,9 @@
-"""Runs the commands of the README in a copy of this folder, and compares what they print with it.
+"""Runs the commands of the README in a folder of their own, and compares what they print with it.
 
 The teapot is a small one here, so sizes and samples may differ, and so may times and versions.
 """
 
+import fnmatch
 import os
 import re
 import shlex
@@ -74,9 +75,12 @@ class ReadmeTest(unittest.TestCase):
         steps = re.findall(r"^\$ (.*)\n((?:(?!\$ ).*\n)*)", shown, re.M)
         self.assertEqual(len(steps), 5)
         small = ["--resolution", "64x36", "--samples", "1"]
-        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
-            folder = os.path.join(tmp, "render")
-            shutil.copytree(ROOT, folder, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as folder:
+            # Only the tool: who tried the page first has a teapot in the clone.
+            shutil.copy(os.path.join(ROOT, "render"), folder)
+            shutil.copytree(os.path.join(ROOT, "qubera_render"),
+                            os.path.join(folder, "qubera_render"),
+                            ignore=shutil.ignore_patterns("__pycache__"))
             before = set(os.listdir(folder))
             in_terminal([sys.executable, "render", "example", "teapot.blend"] + small, folder)
             for line, expected in steps:
@@ -85,8 +89,13 @@ class ReadmeTest(unittest.TestCase):
                     self.assertEqual(command[:2], ["python3", "render"])
                     printed = in_terminal([sys.executable] + command[1:], folder)
                     self.assertEqual(comparable(printed), comparable(expected))
-            self.assertEqual(sorted(set(os.listdir(folder)) - before), [
-                "from-gltf", "teapot", "teapot.blend", "teapot.glb", "textures"])
+            made = sorted(set(os.listdir(folder)) - before)
+        self.assertEqual(made, ["from-gltf", "teapot", "teapot.blend", "teapot.glb", "textures"])
+        with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as f:
+            ignored = [line.strip().strip("/") for line in f]
+        for name in made + ["robot"]:
+            with self.subTest(name=name):
+                self.assertTrue(any(fnmatch.fnmatch(name, pattern) for pattern in ignored))
 
 
 @unittest.skipUnless(os.path.exists(README), "the image holds no README")
