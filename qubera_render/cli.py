@@ -965,9 +965,14 @@ def main(argv=None):
             if getattr(args, "animation", None) and path.lower().endswith(".blend"):
                 return fail("%s: choose the animation in Blender, and save the scene" % path)
     try:
-        return args.func(args)
+        code = args.func(args)
+        sys.stdout.flush()
+        return code
     except (apps.AppError, ValueError) as error:
         return fail(error)
+    except BrokenPipeError:  # a program that reads along, like head, has seen enough
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
     except KeyboardInterrupt:
         return 130
 

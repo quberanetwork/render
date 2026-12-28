@@ -5,11 +5,15 @@ import io
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
 from qubera_render import apps, cli
 from qubera_render.engines import QUBERA_BLENDER, engine_for
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def scene(**changes):
@@ -246,6 +250,17 @@ class FrameTest(unittest.TestCase):
                     cli.render_options(args, robot)
                 del robot["source"]  # a scene from Blender itself has its own frames
                 cli.render_options(args, robot)
+
+
+class PipeTest(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Windows says this in another way")
+    def test_a_reader_that_stops(self):
+        with subprocess.Popen([sys.executable, "-m", "qubera_render", "engines"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=dict(os.environ, PYTHONPATH=ROOT)) as tool:
+            tool.stdout.close()
+            self.assertEqual(tool.stderr.read(), b"")
+        self.assertEqual(tool.returncode, 1)
 
 
 class NameTest(unittest.TestCase):
