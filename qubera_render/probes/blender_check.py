@@ -1,6 +1,8 @@
 """Inside Blender: describe the scenes of the open .blend file as JSON.
 
 blender -b --factory-startup --disable-autoexec FILE.blend --python blender_check.py -- OUT.json
+
+Options (JSON): file, frames (the frames to render, or else those of the scene).
 """
 
 import os
@@ -38,10 +40,13 @@ def cycles_of(scene):
     }
 
 
+def frames_of(scene):
+    return range(scene.frame_start, scene.frame_end + 1, max(1, scene.frame_step))
+
+
 def describe(scene, raw):
     engine, source = _blender.scene_engine(scene, raw)
     render = scene.render
-    frames = list(range(scene.frame_start, scene.frame_end + 1, max(1, scene.frame_step)))
     data = {
         "name": scene.name,
         "engine_id": engine,
@@ -49,7 +54,7 @@ def describe(scene, raw):
         "frame_start": scene.frame_start,
         "frame_end": scene.frame_end,
         "frame_step": scene.frame_step,
-        "frames": len(frames),
+        "frames": len(frames_of(scene)),
         "fps": round(render.fps / render.fps_base, 3),
         "resolution": [render.resolution_x, render.resolution_y],
         "percentage": render.resolution_percentage,
@@ -71,8 +76,8 @@ def main():
         _blender.write(out, {"error": "Blender could not open the file"})
         return
     raw = _blender.raw_engines()
-    files, packed = _blender.external_files()
     scenes = [describe(scene, raw) for scene in bpy.data.scenes]
+    files, packed = _blender.external_files(options.get("frames") or frames_of(bpy.context.scene))
     result = {
         "app": "blender",
         "app_version": bpy.app.version_string,

@@ -12,7 +12,8 @@ import sys
 import tempfile
 import unittest
 
-from qubera_render import apps
+from qubera_render import apps, cli
+from qubera_render.engines import ENGINES
 
 try:
     import pty
@@ -49,9 +50,14 @@ def in_terminal(command, folder):
     return "\n".join(line.rpartition("\r")[2] for line in text.split("\n"))
 
 
+def page():
+    with open(README, encoding="utf-8") as f:
+        return f.read()
+
+
 def comparable(text):
     for pattern, stand_in in (
-            (r"  Note: the scene was saved with Blender .*\n", ""),
+            (r"  - the scene was saved with Blender .*\n", ""),
             (r"\(Blender .*?, saved with [\d.]+\)", "(Blender)"),
             (r"(?m)^Machine   .*$", "Machine"),
             (r"\d+ x \d+", "SIZE"),
@@ -65,9 +71,7 @@ def comparable(text):
 @unittest.skipUnless(os.path.exists(README), "the image holds no README")
 class ReadmeTest(unittest.TestCase):
     def test_every_command_prints_what_the_page_shows(self):
-        with open(README, encoding="utf-8") as f:
-            page = f.read()
-        shown = "".join(re.findall(r"```console\n(.*?)```", page, re.S))
+        shown = "".join(re.findall(r"```console\n(.*?)```", page(), re.S))
         steps = re.findall(r"^\$ (.*)\n((?:(?!\$ ).*\n)*)", shown, re.M)
         self.assertEqual(len(steps), 5)
         small = ["--resolution", "64x36", "--samples", "1"]
@@ -83,6 +87,22 @@ class ReadmeTest(unittest.TestCase):
                     self.assertEqual(comparable(printed), comparable(expected))
             self.assertEqual(sorted(os.listdir(folder)), [
                 "draft.blend", "packed", "render", "teapot", "teapot.blend", "textures"])
+
+
+@unittest.skipUnless(os.path.exists(README), "the image holds no README")
+class FactsTest(unittest.TestCase):
+    def test_film_and_estimate_have_the_options_in_the_table(self):
+        rows = re.findall(r"^\| `(--.+?)` \| (.*) \|$", page(), re.M)
+        self.assertEqual(len(rows), 6)
+        for option, text in rows:
+            for command in ("film",) if "Only for `film`" in text else ("film", "estimate"):
+                with self.subTest(command=command, option=option):
+                    out = ["--out", "frames"] if command == "film" else []
+                    cli.build_parser().parse_args([command, "a.blend"] + option.split() + out)
+
+    def test_number_of_engines(self):
+        self.assertIn("lists the %d engines it recognizes in Blender and Cinema 4D" % len(ENGINES),
+                      page())
 
 
 if __name__ == "__main__":

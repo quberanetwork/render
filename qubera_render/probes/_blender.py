@@ -1,8 +1,8 @@
 """Shared helpers for the scripts that run inside Blender."""
 
-import glob
 import json
 import os
+import re
 import sys
 
 import bpy
@@ -13,14 +13,18 @@ if ROOT not in sys.path:
 
 from qubera_render import blendfile  # noqa: E402
 
+IMAGES = {"FILE": "image", "TILED": "image", "SEQUENCE": "image sequence", "MOVIE": "movie"}
+
 
 def args():
     """Return (result path, options) from the arguments after `--`."""
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     if not argv:
-        raise SystemExit("usage: blender -b FILE --python PROBE -- RESULT.json [OPTIONS-JSON]")
-    options = json.loads(argv[1]) if len(argv) > 1 else {}
-    return argv[0], options
+        raise SystemExit("usage: blender -b FILE --python PROBE -- RESULT.json [OPTIONS.json]")
+    if len(argv) == 1:
+        return argv[0], {}
+    with open(argv[1], encoding="utf-8") as f:
+        return argv[0], json.load(f)
 
 
 def write(path, data):
@@ -63,57 +67,107 @@ def scene_engine(scene, raw):
     return scene.render.engine, "blender"
 
 
-def _exists(path, kind, source=None):
-    if "<UDIM>" in path or "<UVTILE>" in path:
-        pattern = path.replace("<UDIM>", "[0-9][0-9][0-9][0-9]").replace("<UVTILE>", "u*_v*")
-        return bool(glob.glob(pattern))
-    if kind == "cache" or os.path.isdir(path):
-        return os.path.exists(path)
-    if source == "SEQUENCE" and not os.path.exists(path):
-        folder = os.path.dirname(path)
-        return os.path.isdir(folder) and bool(os.listdir(folder))
-    return os.path.isfile(path)
+def image_users():
+    """Everything that shows an image, with the settings that choose a picture of a sequence."""
+    holders = list(bpy.data.textures)
+    for block in (*bpy.data.node_groups, *bpy.data.materials, *bpy.data.worlds, *bpy.data.lights):
+        tree = getattr(block, "node_tree", block)
+        holders += tree.nodes if tree else ()
+    for holder in holders:
+        user = getattr(holder, "image_user", holder)
+        if getattr(holder, "image", None) and hasattr(user, "frame_start"):
+            yield holder.image, user
 
 
-def external_files():
-    """Every file the scene reads from disk, with its kind, whether it exists, and packed items."""
-    found = []
-    packed = 0
+def _picture_number(user, frame):
+    """The picture of a sequence that belongs to a frame, or None before the sequence starts."""
+    place, length = frame - user.frame_start + 1, user.frame_duration
+    if getattr(user, "use_cyclic", False) and length:
+        place = (place - 1) % length + 1
+    return max(0, min(place, length) + user.frame_offset) if place > 0 else None
 
-    def add(kind, owner, path, is_packed, source=None):
+
+def _picture_numbers(frames):
+    """For each sequence, the numbers of the pictures that these frames need."""
+    users = [(image, user) for image, user in image_users() if image.source == "SEQUENCE"]
+    users += [(volume, volume) for volume in bpy.data.volumes if volume.is_sequence]
+    animated = any(user.id_data.animation_data for _, user in users)
+    scene, numbers = bpy.context.scene, {}
+    now = scene.frame_current
+    for frame in frames:
+        if animated:  # keyframes or a driver can choose the picture
+            scene.frame_set(frame)
+        for owner, user in users:
+            numbers.setdefault(owner, set()).add(_picture_number(user, frame))
+    if animated:
+        scene.frame_set(now)
+    return {owner: sorted(found - {None}) for owner, found in numbers.items()}
+
+
+def _files(owner, path, numbers):
+    """The files behind a path: one for each tile, or for each picture of a sequence."""
+    if getattr(owner, "source", None) == "TILED":
+        tiles = [tile.number - 1001 for tile in owner.tiles]
+        names = [path.replace("<UDIM>", str(tile + 1001)).replace(
+            "<UVTILE>", "u%d_v%d" % (tile % 10 + 1, tile // 10 + 1)) for tile in tiles]
+        return list(dict.fromkeys(names))
+    folder, name = os.path.split(path)
+    stem, end = os.path.splitext(name)
+    # Blender counts in the last digits of the name, or behind it when it has none.
+    names = [re.sub(r"\d+(?=\D*$)|$", lambda old: str(number).zfill(len(old[0])), stem, count=1)
+             for number in numbers]
+    return [os.path.join(folder, name + end) for name in names] or [path]
+
+
+def external_files(frames=()):
+    """Every file the scene reads from disk, and the number of packed items. A sequence has a file
+    for each picture that these frames need, or else only the one it is named after."""
+    found, packed, known = [], 0, set()
+    numbers = _picture_numbers(frames)
+
+    def full(owner, path):
+        path = os.path.normpath(bpy.path.abspath(path, library=owner.library))
+        known.add(path)
+        return path
+
+    def add(kind, owner, path, is_packed=False):
         nonlocal packed
-        if not path:
-            return
-        if is_packed:
+        if is_packed and path:
             packed += 1
-            return
-        absolute = os.path.normpath(bpy.path.abspath(path, library=owner.library))
-        found.append(
-            {
-                "kind": kind,
-                "owner": owner.name,
-                "path": absolute,
-                "exists": _exists(absolute, kind, source),
-            }
-        )
+        elif path:
+            for file in _files(owner, full(owner, path), numbers.get(owner, ())):
+                found.append({"kind": kind, "owner": owner.name, "path": file,
+                              "exists": os.path.exists(file), "linked": bool(owner.library)})
 
     for image in bpy.data.images:
-        if image.source in {"FILE", "SEQUENCE", "MOVIE", "TILED"}:
+        if image.source in IMAGES:
             is_packed = image.packed_file is not None or len(getattr(image, "packed_files", ())) > 0
-            add("image", image, image.filepath, is_packed, image.source)
+            add(IMAGES[image.source], image, image.filepath, is_packed)
     for library in bpy.data.libraries:
-        add("library", library, library.filepath, library.packed_file is not None)
+        # Blender 5 can keep linked data in the .blend itself, and then leaves its library alone.
+        if library.users_id and not getattr(library, "is_archive", False):
+            add("library", library, library.filepath, library.packed_file is not None)
+        full(library, library.filepath)
     for font in bpy.data.fonts:
         if font.filepath != "<builtin>":
             add("font", font, font.filepath, font.packed_file is not None)
     for sound in bpy.data.sounds:
         add("sound", sound, sound.filepath, sound.packed_file is not None)
     for clip in bpy.data.movieclips:
-        add("movie clip", clip, clip.filepath, False)
-    for volume in getattr(bpy.data, "volumes", []):
-        add("volume", volume, volume.filepath, volume.packed_file is not None)
+        add("movie clip", clip, clip.filepath)
+    for volume in bpy.data.volumes:
+        add("volume", volume, volume.filepath)  # Blender packs it, but never reads it back
     for cache in bpy.data.cache_files:
-        add("cache", cache, cache.filepath, False)
+        add("cache", cache, cache.filepath)
+    for text in bpy.data.texts:
+        full(text, text.filepath)  # no part of the picture
+    # Blender lists more, like lamp profiles, simulations on disk and strips in the video editor.
+    # A .blend that it adds here is not a library, but the place of its own brushes.
+    others = {os.path.normpath(path) for path in bpy.utils.blend_paths(absolute=True)} - known
+    for path in sorted(others):
+        if os.path.exists(path) and not path.endswith(".blend"):
+            found.append({"kind": "other file", "owner": os.path.basename(path), "path": path,
+                          "exists": True, "linked": False})
     return found, packed
 
 

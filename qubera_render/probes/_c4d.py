@@ -10,10 +10,10 @@ import c4d
 def args():
     """Return (result path, options) from c4dpy's arguments."""
     argv = sys.argv[1:]
-    if not argv:
-        raise SystemExit("usage: c4dpy PROBE RESULT.json [OPTIONS-JSON]")
-    options = json.loads(argv[1]) if len(argv) > 1 else {}
-    return argv[0], options
+    if len(argv) < 2:
+        raise SystemExit("usage: c4dpy PROBE RESULT.json OPTIONS.json")
+    with open(argv[1], encoding="utf-8") as f:
+        return argv[0], json.load(f)
 
 
 def write(path, data):

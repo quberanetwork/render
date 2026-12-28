@@ -117,9 +117,8 @@ def teapot(steps=24):
     return pot
 
 
-def floor_picture(folder, size=2048, across=120):
-    """The picture on the floor, a wave of small dots, saved next to the scene."""
-    os.makedirs(folder, exist_ok=True)
+def floor_picture(path, size=2048, across=120):
+    """Save the picture on the floor, a wave of small dots."""
     y, x = np.mgrid[0:size, 0:size] / size
     wave = np.exp(-((y - 0.62 - 0.06 * np.sin(2 * math.pi * x)) / 0.09) ** 2)
     away = np.hypot(x * across % 1 - 0.5, y * across % 1 - 0.5)
@@ -128,11 +127,11 @@ def floor_picture(folder, size=2048, across=120):
     pixels[..., :3] = (1 - dot) * GROUND + dot * DOTS
     image = bpy.data.images.new("dots", size, size)
     image.pixels.foreach_set(pixels.ravel())
-    image.filepath_raw = os.path.join(folder, "dots.png")
+    image.filepath_raw = path + ".part"
     image.file_format = "PNG"
     image.save()
-    image.filepath = "//textures/dots.png"
-    return image
+    bpy.data.images.remove(image)
+    os.replace(path + ".part", path)
 
 
 def material(name, color=(1, 1, 1), image=None, **settings):
@@ -195,7 +194,12 @@ def main():
     pot.keyframe_insert("rotation_euler", frame=o.frames + 1)
 
     bpy.ops.mesh.primitive_plane_add(size=40)
-    picture = floor_picture(os.path.join(os.path.dirname(out), "textures"))
+    path = os.path.join(os.path.dirname(out), "textures", "teapot-floor.png")
+    if not os.path.exists(path):  # another teapot can be here already
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        floor_picture(path)
+    picture = bpy.data.images.load(path)
+    picture.filepath = "//textures/teapot-floor.png"
     bpy.context.object.data.materials.append(material("Floor", image=picture, Roughness=0.8))
     if o.missing:
         lost = bpy.data.images.new("lost", 4, 4)

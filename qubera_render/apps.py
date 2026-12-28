@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +36,8 @@ def _find(name, flag, explicit, variable, command, usual_places):
     """The app the user points at, or else the first one found. A wrong path is an error."""
     for source, path in ((flag, explicit), (variable, os.environ.get(variable))):
         if path:
+            inside = glob.glob(os.path.join(glob.escape(path), "Contents", "MacOS", "*"))
+            path = inside[0] if inside else path  # an app on a Mac is a folder around the program
             if not _runnable(path):
                 raise AppError("%s: %s is not a program that can run" % (source, path))
             return path
@@ -120,13 +123,21 @@ def _run(cmd, on_line=None, timeout=None):
     return code, "\n  ".join(tail)
 
 
+def _version(path):
+    """Changes when someone writes the file. None when it is not there."""
+    try:
+        about = os.stat(path)
+    except OSError:
+        return None
+    return about.st_ino, about.st_mtime_ns
+
+
 def _run_for(result, cmd, on_line=None, timeout=None):
     """Run CMD and return the JSON it wrote to RESULT."""
-    if os.path.exists(result):
-        os.remove(result)  # the result of an earlier run must not pass for this one
+    earlier = _version(result)  # the result of an earlier run must not pass for this one
     code, output = _run(cmd, on_line, timeout)
     stopped = "the app stopped (exit code %d)" % code
-    if not os.path.isfile(result):
+    if _version(result) in (None, earlier):
         raise AppError("%s before it wrote a result:\n  %s" % (stopped, output))
     with open(result, encoding="utf-8") as f:
         data = json.load(f)
@@ -139,8 +150,18 @@ def _run_for(result, cmd, on_line=None, timeout=None):
     return data
 
 
-def _blender(blender, script, arguments, scene=None):
-    """The command that runs SCRIPT in Blender, with add-ons off and the scripts in a scene off."""
+def _run_probe(cmd, options, result, on_line=None, timeout=None):
+    """Run CMD with the path of RESULT and that of a file with OPTIONS, because those of a long
+    film do not fit on a command line."""
+    with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp:
+        path = os.path.join(tmp, "options.json")
+        write_json(path, options)
+        return _run_for(result, cmd + [result, path], on_line, timeout)
+
+
+def _blender(blender, script, scene=None):
+    """The command that runs SCRIPT in Blender, with add-ons off and the scripts in a scene off.
+    The arguments of the script come after it."""
     return [
         blender,
         "--background",
@@ -150,7 +171,7 @@ def _blender(blender, script, arguments, scene=None):
         "--python-exit-code", "3",
         *([scene] if scene else []),
         "--python", script,
-        "--", *arguments,
+        "--",
     ]
 
 
@@ -159,14 +180,14 @@ def run_blender(blender, scene, probe, options, result, on_line=None, timeout=No
     if scene:
         scene = os.path.abspath(scene)
         options = dict(options, file=scene)
-    cmd = _blender(blender, os.path.join(PROBES, probe), [result, json.dumps(options)], scene)
-    return _run_for(result, cmd, on_line, timeout)
+    cmd = _blender(blender, os.path.join(PROBES, probe), scene)
+    return _run_probe(cmd, options, result, on_line, timeout)
 
 
 def make_example(blender, path, settings, timeout=None):
     """Build the example scene and save it as PATH."""
     path = os.path.abspath(path)
-    code, output = _run(_blender(blender, os.path.join(HERE, "teapot.py"), [path] + settings),
+    code, output = _run(_blender(blender, os.path.join(HERE, "teapot.py")) + [path] + settings,
                         timeout=timeout)
     if code or not os.path.isfile(path):
         raise AppError("Blender could not make the scene:\n  " + output)
@@ -175,5 +196,4 @@ def make_example(blender, path, settings, timeout=None):
 def run_c4d(c4dpy, scene, probe, options, result, timeout=None):
     """Run PROBE in c4dpy on SCENE."""
     options = dict(options, file=os.path.abspath(scene))
-    cmd = [c4dpy, os.path.join(PROBES, probe), result, json.dumps(options)]
-    return _run_for(result, cmd, None, timeout)
+    return _run_probe([c4dpy, os.path.join(PROBES, probe)], options, result, timeout=timeout)

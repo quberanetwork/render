@@ -1,6 +1,8 @@
 """Inside Cinema 4D: describe a .c4d scene as JSON.
 
-c4dpy c4d_check.py OUT.json '{"file": "/absolute/path/scene.c4d"}'
+c4dpy c4d_check.py OUT.json OPTIONS.json
+
+Options (JSON): file.
 """
 
 import os

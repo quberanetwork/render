@@ -47,10 +47,27 @@ class RunTest(unittest.TestCase):
             f.write(self.manifest(2, 2))
         with self.assertRaisesRegex(apps.AppError, r"exit code 3\) before it wrote a result:\n  why"):
             self.run_app("echo why; exit 3")
+        with open(self.result) as f:
+            self.assertEqual(f.read(), self.manifest(2, 2))
 
     def test_a_render_that_stops_halfway(self):
         data = self.run_app("echo '%s' > \"$1\"; echo why; exit 11" % self.manifest(1, 3))
         self.assertIn("exit code 11) after 1 of 3 frames:\n  why", data["error"])
+
+    def test_the_options_of_a_long_film(self):
+        # This Blender gives its options back as the result, and says where it read them.
+        blender = os.path.join(os.path.dirname(self.result), "blender")
+        with open(blender, "w") as f:
+            f.write('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\n'
+                    'echo "QR-OPTIONS $3"; cp "$3" "$2"\n')
+        os.chmod(blender, 0o700)
+        finished = [{"frame": i, "file": "frame_%d.png" % i, "sha256": "0" * 64}
+                    for i in range(20000)]
+        lines = []
+        data = apps.run_blender(blender, None, "blender_render.py", {"finished": finished},
+                                self.result, on_line=lines.append)
+        self.assertEqual(data, {"finished": finished})
+        self.assertFalse(os.path.exists(lines[0].split(" ", 1)[1]))
 
 
 class FindTest(unittest.TestCase):
@@ -60,6 +77,17 @@ class FindTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"C4DPY": "/no/c4dpy"}):
             with self.assertRaisesRegex(apps.AppError, "C4DPY: /no/c4dpy is not"):
                 apps.find_c4dpy()
+
+    def test_an_app_on_a_mac(self):
+        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
+            app = os.path.join(tmp, "Blender.app")
+            with self.assertRaisesRegex(apps.AppError, "Blender.app is not"):
+                apps.find_blender(app)
+            program = os.path.join(app, "Contents", "MacOS", "Blender")
+            os.makedirs(os.path.dirname(program))
+            with open(program, "w"):
+                os.chmod(program, 0o700)
+            self.assertEqual(apps.find_blender(app), program)
 
 
 if __name__ == "__main__":

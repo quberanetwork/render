@@ -8,11 +8,13 @@ its raw value, as an unknown engine.
 
 from dataclasses import dataclass
 
-__all__ = ["Engine", "ENGINES", "BLENDER_IDS", "C4D_IDS", "engine_for", "QUBERA_BLENDER"]
+__all__ = ["Engine", "ENGINES", "BLENDER_IDS", "C4D_IDS", "engine_for", "QUBERA_BLENDER",
+           "QUBERA_MB"]
 
 # Qubera renders with this Blender, and it is the one in the Dockerfile. It opens scenes that were
 # saved with this version or an older one.
 QUBERA_BLENDER = (5, 2)
+QUBERA_MB = 25  # the largest .blend file it takes, with 2**20 bytes in a MB
 
 
 @dataclass(frozen=True)

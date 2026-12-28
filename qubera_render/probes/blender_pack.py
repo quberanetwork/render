@@ -1,7 +1,7 @@
 """Inside Blender: pack the files a scene uses into a copy of the .blend file.
 
 Options (JSON): file, out_dir. The original file is never changed: the copy goes to out_dir.
-Image sequences, movies and caches cannot be packed into a .blend file; they are listed.
+What cannot be packed, like image sequences, movies and volumes, is listed.
 """
 
 import hashlib
@@ -31,7 +31,10 @@ def main():
         _blender.write(out, {"error": _blender.too_new()})
         return
     before, packed_before = _blender.external_files()
-    steps = [bpy.ops.file.pack_all] + ([bpy.ops.file.pack_libraries] if bpy.data.libraries else [])
+    steps = [bpy.ops.file.pack_all]
+    if any(f["kind"] == "library" for f in before):
+        # Blender packs no library at all when one of them has an absolute path.
+        steps += [bpy.ops.file.make_paths_relative, bpy.ops.file.pack_libraries]
     for pack in steps:
         try:
             pack()

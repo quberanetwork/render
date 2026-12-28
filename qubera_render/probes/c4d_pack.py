@@ -1,6 +1,8 @@
 """Inside Cinema 4D: save a .c4d scene with every file it uses into one folder.
 
-c4dpy c4d_pack.py OUT.json '{"file": "/abs/scene.c4d", "out_dir": "/abs/folder"}'
+c4dpy c4d_pack.py OUT.json OPTIONS.json
+
+Options (JSON): file, out_dir (an empty folder).
 This is Cinema 4D's own "Save Project with Assets". The original file is never changed.
 """
 
@@ -30,8 +32,6 @@ def main():
         | c4d.SAVEPROJECT_USEDOCUMENTNAMEASFILENAME
     )
     target = os.path.join(out_dir, os.path.basename(o["file"]))
-    if os.path.isfile(target):
-        os.remove(target)  # a copy of an earlier run must not pass for this one
     ok = c4d.documents.SaveProject(doc, flags, out_dir, assets, missing)
     # The asset list also names the scene itself, in its old and in its new place.
     scene_itself = {os.path.realpath(o["file"]), os.path.realpath(target)}

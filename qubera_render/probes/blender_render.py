@@ -87,17 +87,23 @@ def sha256(path):
 
 def main():
     out, o = _blender.args()
+
+    def refuse(error):
+        """The frames of an earlier run still count when this one does not start."""
+        _blender.write(out, {"error": error, "fingerprint": o.get("fingerprint"),
+                             "frames": o.get("finished", [])})
+
     if o.get("file") and not _blender.opened_file(o["file"]):
-        _blender.write(out, {"error": "Blender could not open the file"})
+        refuse("Blender could not open the file")
         return
     scene = bpy.data.scenes[o["scene"]] if o.get("scene") else bpy.context.scene
     raw = _blender.raw_engines()
     engine, _ = _blender.scene_engine(scene, raw)
     if engine != "CYCLES":
-        _blender.write(out, {"error": "the scene uses %s, and not Cycles" % engine})
+        refuse("the scene uses %s, and not Cycles" % engine)
         return
     if scene.camera is None:
-        _blender.write(out, {"error": "the scene has no active camera"})
+        refuse("the scene has no active camera")
         return
 
     render = scene.render
@@ -113,12 +119,14 @@ def main():
     if threads:
         render.threads = threads
     render.use_persistent_data = True
+    for _, user in _blender.image_users():
+        user.use_auto_refresh = True  # persistent data stays at the first picture without it
     ext = set_format(scene, o.get("format", "PNG"))
     leave_out_metadata(render)
     try:
         device = pick_device(scene, o.get("device", "auto"))
     except RuntimeError as error:
-        _blender.write(out, {"error": str(error)})
+        refuse(str(error))
         return
 
     out_dir = os.path.abspath(o["out_dir"])

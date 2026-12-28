@@ -30,11 +30,18 @@ def scene(**changes):
     return data
 
 
+def file(name, kind="image", **changes):
+    return dict({"kind": kind, "owner": name, "path": "/scenes/" + name, "exists": True,
+                 "linked": False}, **changes)
+
+
 def info(app="blender", files=(), **changes):
     return {
         "app": app,
-        "app_version": "4.5.18",
+        "app_version": "5.2.3",
+        "saved_with": "5.2",
         "file": "/scenes/shot.blend",
+        "file_size": 25 * 2 ** 20,
         "active_scene": "Scene",
         "scenes": [scene(**changes)],
         "files": list(files),
@@ -70,19 +77,18 @@ class ParseTest(unittest.TestCase):
     def test_numbers(self):
         estimate = ["estimate", "a.blend"]
         for bad in (["--test-frames", "0"], ["--samples", "0"], ["--threads", "-1"],
-                    ["--timeout", "0"], ["--price-per-hour", "nan"], ["--samples", "many"]):
+                    ["--timeout", "0"], ["--samples", "1.5"], ["--samples", "many"]):
             with self.subTest(option=bad), self.assertRaises(SystemExit):
                 with contextlib.redirect_stderr(io.StringIO()):
                     cli.build_parser().parse_args(estimate + bad)
-        args = cli.build_parser().parse_args(estimate + ["--price-per-hour", "0.5"])
-        self.assertEqual((args.price_per_hour, args.test_frames), (0.5, 3))
+        args = cli.build_parser().parse_args(estimate + ["--samples", "8"])
+        self.assertEqual((args.samples, args.test_frames), (8, 3))
 
     def test_estimate(self):
-        result = cli.estimate_from([20.0, 10.0, 14.0], 241, price_per_hour=3.0)
+        result = cli.estimate_from([20.0, 10.0, 14.0], 241)
         self.assertEqual(result["seconds_per_frame"], 12.0)
         self.assertEqual(result["total_seconds"], 2900.0)
         self.assertEqual(result["hours"], 0.8056)
-        self.assertEqual(result["cost"], 2.4167)
         self.assertEqual(cli.estimate_from([5.0], 10)["total_seconds"], 50.0)
 
 
@@ -131,6 +137,28 @@ class FinishedTest(unittest.TestCase):
                     self.assertEqual(cli.finished_frames(manifest, mark, wanted), found)
 
 
+class FingerprintTest(unittest.TestCase):
+    def test_a_sequence_counts_as_a_whole(self):
+        with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
+            for name in ("shot.blend", "wall_0001.png", "wall_0002.png", "wall.png"):
+                with open(os.path.join(tmp, name), "w") as f:
+                    f.write(name)
+
+            def mark(*numbers):
+                pictures = [os.path.join(tmp, "wall_%04d.png" % number) for number in numbers]
+                files = [file("wall", "image sequence", path=picture) for picture in pictures]
+                shot = dict(info(files=files), file=os.path.join(tmp, "shot.blend"))
+                return cli.fingerprint(shot, {})
+
+            first = mark(1)
+            self.assertEqual(mark(1, 2, 3), first)
+            for name, same in (("wall.png", True), ("wall_0002.png", False)):
+                with self.subTest(name=name):
+                    with open(os.path.join(tmp, name), "a") as f:
+                        f.write("changed")
+                    self.assertEqual(mark(1) == first, same)
+
+
 class OutputFolderTest(unittest.TestCase):
     def test_folder(self):
         with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
@@ -140,6 +168,18 @@ class OutputFolderTest(unittest.TestCase):
             open(a_file, "w").close()
             with self.assertRaisesRegex(apps.AppError, "cannot make the folder"):
                 cli.output_folder(os.path.join(a_file, "frames"))
+
+    def test_files_that_are_not_ours(self):
+        for name, refused in (("manifest.json", True), ("film.mp4", True), ("frame_0001.png", True),
+                              ("frame_-012.exr", True), ("frames.png", False), ("a.blend", False)):
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
+                    apps.write_json(os.path.join(tmp, name), {"frames": []})
+                    if refused:
+                        with self.assertRaisesRegex(apps.AppError, name + " is already there"):
+                            cli.refuse_other_files(tmp)
+                        apps.write_json(os.path.join(tmp, "manifest.json"), {"fingerprint": "a"})
+                    cli.refuse_other_files(tmp)
 
     @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs a user that can be refused")
     def test_no_permission(self):
@@ -165,7 +205,8 @@ class EngineTest(unittest.TestCase):
 class ReviewTest(unittest.TestCase):
     def test_ready(self):
         r = cli.review(info())["review"]
-        self.assertTrue(r["ready"])
+        self.assertEqual((r["ready"], r["problems"]), (True, []))
+        self.assertEqual((r["ready_for_qubera"], r["problems_for_qubera"]), (True, []))
         self.assertEqual(r["engine"]["name"], "Cycles")
 
     def test_engine_not_rendered(self):
@@ -177,25 +218,62 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("the unknown engine SOME_ENGINE", r["problems"][0])
 
     def test_missing_file_and_camera(self):
-        files = [{"kind": "image", "path": "/t/a.png", "exists": False},
-                 {"kind": "image", "path": "/t/b.png", "exists": True}]
+        files = [file("a.png", exists=False), file("b.png")]
         r = cli.review(info(files=files, camera=None))["review"]
         self.assertEqual(r["problems"], ["the scene has no active camera", "1 file missing"])
 
     def test_scene_from_a_newer_blender(self):
         data = info()
         data["too_new"] = "the scene was saved with Blender 5.2 and may lose data"
-        self.assertEqual(cli.review(data)["review"]["problems"], [data["too_new"]])
+        r = cli.review(data)["review"]
+        self.assertEqual((r["problems"], r["problems_for_qubera"]), ([data["too_new"]], []))
 
-    def test_scene_that_is_too_new_for_qubera(self):
-        data = info()
-        for saved, ready in (("4.5", True), ("5.2", True), ("5.3", False), ("6.0", False)):
-            with self.subTest(saved=saved):
-                data["saved_with"] = saved
-                r = cli.review(data)["review"]
-                self.assertEqual((r["ready"], r["ready_for_qubera"]), (True, ready))
-        self.assertEqual(r["notes"], [
-            "the scene was saved with Blender 6.0, and Qubera renders with 5.2"])
+    def test_what_fits_on_qubera(self):
+        wall = [file("wall_%d.png" % n, "image sequence", owner="wall") for n in (1, 2)]
+        for changes, problem in (
+                ({"files": [file("a.png")]}, "1 file is outside the .blend, so run pack first"),
+                ({"files": [file("a.png"), file("b.ttf", "font")]},
+                 "2 files are outside the .blend, so run pack first"),
+                ({"files": [file("a.png", linked=True)]},
+                 "1 file is used by a linked .blend, so pack that .blend in Blender first"),
+                ({"files": wall}, "1 image sequence cannot go into a .blend"),
+                ({"files": [file("a.vdb", "volume"), file("b.vdb", "volume")]},
+                 "2 volumes cannot go into a .blend"),
+                ({"file_size": 31 * 2 ** 20}, "the file is 31 MB, and 25 MB is the most"),
+                ({"file_size": 25 * 2 ** 20 + 1}, "the file is 25.1 MB, and 25 MB is the most"),
+                ({"saved_with": "4.5"}, None), ({"saved_with": "6.0"},
+                 "the scene was saved with Blender 6.0, and Qubera renders with 5.2")):
+            with self.subTest(problem=problem):
+                r = cli.review(dict(info(), **changes))["review"]
+                self.assertEqual((r["ready"], r["problems"], r["notes"]), (True, [], []))
+                self.assertEqual(r["ready_for_qubera"], problem is None)
+                self.assertEqual(r["problems_for_qubera"], [problem] if problem else [])
+
+    def test_the_verdict_for_qubera_is_apart(self):
+        engine = "the scene uses EEVEE, so choose Cycles in Render Properties"
+        outside = "1 file is outside the .blend, so run pack first"
+        for data, expected in (
+                (info(), ["Ready to render.", "", "Ready for Qubera."]),
+                (info(files=[file("a.png")]),
+                 ["Ready to render.", "", "Not ready for Qubera:", "- " + outside]),
+                (info(files=[file("a.png")], engine_id="BLENDER_EEVEE"),
+                 ["Not ready:", "- " + engine, "", "Not ready for Qubera either:", "- " + outside]),
+                (info(engine_id="BLENDER_EEVEE"),
+                 ["Not ready:", "- " + engine, "", "Not ready for Qubera either."])):
+            with self.subTest(expected=expected):
+                self.assertEqual(self.printed(data)[-len(expected):], expected)
+        self.assertEqual(cli.review(data)["review"]["problems_for_qubera"], [engine])
+
+    def test_a_long_list_of_missing_files(self):
+        lines = self.printed(info(files=[file("%d.png" % n, exists=False) for n in range(12)]))
+        self.assertEqual(sum("missing: " in line for line in lines), 10)
+        self.assertIn("and 2 more", lines)
+
+    def printed(self, data):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.print_check(cli.review(data))
+        return [line.strip() for line in out.getvalue().splitlines()]
 
     def test_the_dockerfile_has_the_blender_of_qubera(self):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

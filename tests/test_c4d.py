@@ -80,6 +80,10 @@ class Cinema4DTest(unittest.TestCase):
         self.assertEqual([os.path.basename(p) for p in result["copied"]], ["checker.png"])
         self.assertEqual([os.path.basename(p) for p in result["missing"]], ["missing.png"])
         self.assertTrue(os.path.isfile(os.path.join(out, "tex", "checker.png")))
+        code, _, err = tool("pack", self.redshift, "--out", out)
+        self.assertEqual(code, 2)
+        self.assertIn("is not empty, so choose another folder", err)
+        self.assertTrue(os.path.isfile(result["scene_file"]))
 
 
 if __name__ == "__main__":
