@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The .blend reader, on small files built here in all three layouts."""
 
 import gzip

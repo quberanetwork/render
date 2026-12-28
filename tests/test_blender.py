@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The whole tool with a real Blender, on scenes that these tests make themselves.
 
 Skipped when Blender is not found (set BLENDER to point at one).

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Shared helpers for the scripts that run inside Blender."""
 
 import json

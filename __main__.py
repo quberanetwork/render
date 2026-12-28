@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Runs the tool from the folder above this one: python3 render check SCENE"""
 
 import os

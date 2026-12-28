@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Runs the commands of the README in a folder of their own, and compares what they print with it.
 
 The teapot is a small one here, so sizes and samples may differ, and so may times and versions.

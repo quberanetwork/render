@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Inside Blender: build a scene to try, a gold teapot that turns around once.
 
 blender -b --factory-startup --python teapot.py -- OUT.blend [options]
@@ -26,7 +29,14 @@ GROUND, DOTS = (0.96, 0.94, 0.865), (0.83, 0.71, 0.47)
 
 # The Utah teapot, measured by Martin Newell from his own teapot in 1975. Each patch takes 16 of
 # these points. Mirrored, the ten patches are the whole pot: the rim, two for the body, two for
-# the lid, the bottom, two for the handle and two for the spout.
+# the lid, the bottom, two for the handle and two for the spout. The two tables come from GLUT:
+#
+#   (c) Copyright 1993, Silicon Graphics, Inc. ALL RIGHTS RESERVED
+#   Permission to use, copy, modify, and distribute this software for any purpose and without fee
+#   is hereby granted, provided that the above copyright notice appear in all copies and that both
+#   the copyright notice and this permission notice appear in supporting documentation, and that
+#   the name of Silicon Graphics, Inc. not be used in advertising or publicity pertaining to
+#   distribution of the software without specific, written prior permission.
 POINTS = [
     (0.2, 0, 2.7), (0.2, -0.112, 2.7), (0.112, -0.2, 2.7), (0, -0.2, 2.7),
     (1.3375, 0, 2.53125), (1.3375, -0.749, 2.53125), (0.749, -1.3375, 2.53125), (0, -1.3375, 2.53125),

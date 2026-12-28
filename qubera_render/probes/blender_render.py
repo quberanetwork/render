@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Inside Blender: render frames of a Cycles scene and write a manifest after every frame.
 
 Options (JSON): file, scene, camera (its name), frames (list), resolution ([w, h] or null),

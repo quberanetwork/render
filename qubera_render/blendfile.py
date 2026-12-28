@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Read the render engine of each scene straight from a .blend file.
 
 Blender reports only the engines whose add-ons are loaded. When a scene was saved with an

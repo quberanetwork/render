@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Inside Blender: join the frames of a render to one film, an MP4 file with H.264 video.
 
 Options (JSON): folder, files (the frames, in order), resolution ([w, h]), fps, fps_base, film.

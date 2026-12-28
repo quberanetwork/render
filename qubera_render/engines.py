@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The render engines this tool recognizes, and the one that Qubera renders with.
 
 A Blender scene names its engine by an id (`scene.render.engine`). The table below maps those ids to

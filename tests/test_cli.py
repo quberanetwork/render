@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The parts of the tool that need no app: parsing, the engine table and the verdict."""
 
 import contextlib

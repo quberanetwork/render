@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Qubera
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """USD, FBX, glTF and Alembic files through the whole tool, next to the same scene as a .blend.
 
 Blender exports the files here, so that these tests need nothing else. Skipped without Blender.
