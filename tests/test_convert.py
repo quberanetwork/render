@@ -453,7 +453,9 @@ class ConvertTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
         with open(report, encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(sorted(os.listdir(out)), sorted(
+        left = [name for name in os.listdir(out)  # Windows keeps a folder that is still in use
+                if os.name != "nt" or not name.startswith(".convert-")]
+        self.assertEqual(sorted(left), sorted(
             ["report.json"] + ([] if "error" in data else ["scene.blend"])), "files were left")
         return data
 
