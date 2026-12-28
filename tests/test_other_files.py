@@ -299,10 +299,13 @@ class OtherFilesTest(unittest.TestCase):
         info, scene = self.check(self.path("thirty.fbx"), "--camera", "new")
         self.assertEqual(scene["camera"], "Added camera")
         self.assertIn("a camera that shows the whole model", info["source"]["added"])
-        code, out, err = tool("film", self.path("thirty.fbx"), "--out", self.path("main"), *SMALL,
-                              "--frames", "1")
-        self.assertEqual(code, 0, err)
+        _, out = self.film(self.path("thirty.fbx"), "main", "--frames", "1",
+                           "--resolution", "36x64")
         self.assertIn("Camera    Main (--camera new shows the whole model)", out)
+        self.assertIn("the scene is made for 1920 x 1080, so look at the edges of the picture. "
+                      "--resolution 36x20 shows all of it", out)
+        _, out, _ = tool("check", self.path("thirty.fbx"))
+        self.assertRegex(out, r"Camera +Main \(--camera new shows the whole model\)")
 
     def test_an_upright_film_shows_the_whole_model(self):
         pictures, _ = self.film(self.path("thirty.fbx"), "upright", "--frames", "0,9",

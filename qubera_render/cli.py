@@ -62,14 +62,15 @@ def parse_frames(spec):
 
 
 def parse_resolution(spec):
-    """'1080', '4k' or '1280x720' -> (width, height)."""
-    key = spec.lower()
+    """'1080', '1080p', '4k' or '1280x720' -> (width, height)."""
+    key = re.sub(r"(?<=\d)p$", "", spec.lower())
     if key in RESOLUTIONS:
         return RESOLUTIONS[key]
     try:
         width, height = (int(v) for v in key.split("x"))
     except ValueError:
-        raise ValueError("resolution must be 720, 1080, 1440, 2160 or WIDTHxHEIGHT")
+        raise ValueError("write the resolution as 720, 1080, 1440 or 2160, or as a width and "
+                         "height like 1280x720")
     if not (16 <= width <= 16384 and 16 <= height <= 16384):
         raise ValueError("resolution must be between 16 and 16384 pixels per side")
     return width, height
@@ -278,6 +279,13 @@ def describe_contents(source):
                      if source["counts"].get(key))
 
 
+def describe_camera(scene, source, asked=None):
+    """The name of the camera. For the one in a file from another program there is a choice."""
+    if not source or asked or scene["camera"] == "Added camera":
+        return scene["camera"]
+    return scene["camera"] + " (--camera new shows the whole model)"
+
+
 def describe_samples(scene):
     cycles = scene.get("cycles")
     if cycles:
@@ -321,7 +329,7 @@ def print_check(info, qubera=False):
     samples = describe_samples(scene)
     if samples:
         rows.append(("Samples", samples))
-    rows.append(("Camera", scene["camera"] or "none"))
+    rows.append(("Camera", describe_camera(scene, source) or "none"))
     missing = [f for f in info["files"] if not f["exists"]]
     rows.append(("Files", "everything is inside" if not info["files"] else "%d used%s" % (
         len(info["files"]), ", %d missing" % len(missing) if missing else "")))
@@ -534,8 +542,7 @@ def describe_scene(args, options, info):
     notes, wide, high = [], *scene["resolution"]
     if source:
         if scene["camera"] != "Added camera":
-            row("Camera", scene["camera"] + (
-                "" if args.camera else " (--camera new shows the whole model)"))
+            row("Camera", describe_camera(scene, source, args.camera))
         for label, text in labeled("Added", source["added"]) + labeled("Left out", source["lost"]):
             row(label, text)
         notes += source["notes"]
@@ -544,16 +551,24 @@ def describe_scene(args, options, info):
             scene["frame_start"], scene["frame_end"]))
     size = options.get("resolution") or (wide, high)
     if abs(size[0] * high / (size[1] * wide) - 1) > 0.01:
-        notes.append("the scene is made for %d x %d, so look at the edges of the picture" % (
-            wide, high))
+        part = min(size[0] / wide, size[1] / high)
+        notes.append("the scene is made for %d x %d, so look at the edges of the picture. "
+                     "--resolution %dx%d shows all of it" % (
+                         wide, high, round(wide * part), round(high * part)))
     for label, text in labeled("Note", notes):
         row(label, text)
 
 
 def render_options(args, info):
     scene = active_scene(info)
+    start, end = scene["frame_start"], scene["frame_end"]
     frames = parse_frames(args.frames) if args.frames else list(
-        range(scene["frame_start"], scene["frame_end"] + 1, max(1, scene["frame_step"])))
+        range(start, end + 1, max(1, scene["frame_step"])))
+    if info.get("source") and len(frames) > 1 and start < end and (
+            frames[-1] < start or frames[0] > end):  # nothing moves there
+        raise apps.AppError("the animation runs from frame %d to %d, so choose frames in there, "
+                            "like --frames %d-%d" % (
+                                start, end, start, min(start + len(frames) - 1, end)))
     options = {
         "scene_file": os.path.basename(args.scene),
         "scene": scene["name"],
@@ -654,7 +669,7 @@ def refuse_other_files(folder):
 
 
 def make_room(folder, earlier, replace):
-    """Keep the frames of another render safe, or take them away for someone who says REPLACE."""
+    """Keep the frames of an earlier render safe, or take them away for who says REPLACE."""
     there = frames_there(folder, earlier)
     if not there:
         return
@@ -681,7 +696,7 @@ def cmd_film(args):
         mark, earlier = fingerprint(info, options), read_manifest(folder)
         if earlier is None:
             refuse_other_files(folder)
-        elif earlier["fingerprint"] != mark:
+        elif args.replace or earlier["fingerprint"] != mark:
             make_room(folder, earlier, args.replace)
             earlier = None
         there, wanted = finished_frames(folder, earlier), set(options["frames"])
@@ -701,8 +716,9 @@ def cmd_film(args):
         except KeyboardInterrupt:
             if progress:
                 progress.stop()
-                print("Stopped after %d of %d frames. Run the same command again for the rest"
-                      % (progress.done, progress.total), file=sys.stderr)
+                print("Stopped after %d of %d frames. Run the same command again%s for the rest"
+                      % (progress.done, progress.total, " without --replace" * args.replace),
+                      file=sys.stderr)
             return 130
         finally:
             if progress:
@@ -778,7 +794,7 @@ def cmd_estimate(args):
     else:
         row("Time", "%.2fs for each frame, and %.2fs for the first one" % (
             result["seconds_per_frame"], result["first_frame"]))
-    row("Film", "about %s for %s" % (
+    row("Film", "about %s to render %s" % (
         format_duration(result["total_seconds"]), plural(len(frames), "frame")))
     return 0
 
@@ -896,7 +912,7 @@ def build_parser():
                    help="exr is for compositing, with 16 bits for each color "
                         "(default: png)")
     p.add_argument("--replace", action="store_true",
-                   help="take away another render in that folder first")
+                   help="take away the earlier render in that folder first")
     common(p)
     p.set_defaults(func=cmd_film)
 
@@ -920,7 +936,7 @@ def suggestion(path):
     with contextlib.suppress(OSError):
         scenes = [other for other in os.listdir(folder or os.curdir)
                   if os.path.splitext(other)[1].lower() in apps.KINDS]
-        for close in difflib.get_close_matches(name, scenes, 1, 0.75):
+        for close in difflib.get_close_matches(name, scenes, 1):
             return ". Did you mean %s?" % os.path.join(folder, close)
     return ""
 

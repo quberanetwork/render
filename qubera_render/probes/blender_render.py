@@ -154,7 +154,7 @@ def main():
         "fps_base": render.fps_base,
         "samples": scene.cycles.samples,
         "threads": threads or None,
-        "total_seconds": 0,
+        "total_seconds": round(sum(frame["seconds"] for frame in finished.values()), 3),
         "frames_requested": len(o["frames"]),
         "frames": sorted(finished.values(), key=lambda frame: frame["frame"]),
     }
@@ -165,7 +165,6 @@ def main():
     _blender.write(out, manifest)
     print("QR-DEVICE " + json.dumps(dict(device, blender=bpy.app.version_string.split()[0])),
           flush=True)
-    started = time.perf_counter()
     for frame in o["frames"]:
         if frame in finished:
             continue
@@ -191,7 +190,7 @@ def main():
             }
         )
         manifest["frames"].sort(key=lambda frame: frame["frame"])
-        manifest["total_seconds"] = round(time.perf_counter() - started, 3)
+        manifest["total_seconds"] = round(sum(f["seconds"] for f in manifest["frames"]), 3)
         _blender.write(out, manifest)
         print("QR-FRAME %d %.3f" % (frame, seconds), flush=True)
 

@@ -100,6 +100,12 @@ class FactsTest(unittest.TestCase):
                     out = ["--out", "frames"] if command == "film" else []
                     cli.build_parser().parse_args([command, "a.blend"] + option.split() + out)
 
+    def test_the_menus_of_other_programs(self):
+        for menu in set(apps.MENUS.values()):
+            with self.subTest(menu=menu):
+                program, place = re.fullmatch("In (.+?): (.+)", menu).groups()
+                self.assertIn("\n| %s | **%s**" % (program, place), page())
+
     def test_links_to_files(self):
         for link in re.findall(r"\]\((?!https?:|#)([^)]+)\)", page()):
             with self.subTest(link=link):

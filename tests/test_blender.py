@@ -369,6 +369,8 @@ class BlenderTest(unittest.TestCase):
         self.assertEqual([f["frame"] for f in second["frames"]], [1, 2, 3, 4])
         self.assertEqual([f["sha256"] for f in first["frames"]],
                          [f["sha256"] for f in second["frames"][:3]])
+        self.assertAlmostEqual(second["total_seconds"],
+                               sum(f["seconds"] for f in second["frames"]), 2)
         # A computer without a GPU for Cycles stops here, and does not forget the four frames.
         tool("film", self.teapot, "--out", out, "--resolution", "64x36", "--samples", "4",
              "--frames", "1-4", "--device", "gpu")
@@ -406,6 +408,9 @@ class BlenderTest(unittest.TestCase):
         code, _, err = tool(*smaller, "--replace")
         self.assertEqual(code, 0, err)
         self.assertEqual(sorted(os.listdir(out)), ["frame_0005.png", "manifest.json"])
+        self.film("shared", "--frames", "6-7", "--resolution", "32x18", "--replace")
+        self.assertEqual(sorted(os.listdir(out)), ["film.mp4", "frame_0006.png",
+                                                   "frame_0007.png", "manifest.json"])
 
     def test_the_same_frame_twice(self):
         files = []

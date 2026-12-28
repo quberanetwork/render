@@ -28,14 +28,31 @@ KINDS = {
 }
 
 
+PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff", ".exr", ".hdr", ".mp4",
+            ".mov")
+
+# Where another program saves a USD or an FBX. The README has the same menus.
+MENUS = {
+    ".ma": "In Maya: File > Export All", ".mb": "In Maya: File > Export All",
+    ".max": "In 3ds Max: File > Export > Export",
+    ".hip": "In Houdini: File > Export > Filmbox FBX",
+    ".hiplc": "In Houdini: File > Export > Filmbox FBX",
+    ".hipnc": "In Houdini: File > Export > Filmbox FBX",
+}
+
+
 class AppError(Exception):
     """Blender is missing, or it stopped before it wrote a result."""
 
 
 def kind_of(path):
-    kind = KINDS.get(os.path.splitext(path)[1].lower())
+    end = os.path.splitext(path)[1].lower()
+    kind = KINDS.get(end)
+    if end in PICTURES:
+        raise AppError("this is a picture, so choose the 3D scene")
     if kind is None:
-        raise AppError("Save your scene as USD or FBX, then use that file.")
+        raise AppError(" ".join(filter(None, (
+            "Save your scene as USD or FBX, then use that file.", MENUS.get(end)))))
     return kind
 
 

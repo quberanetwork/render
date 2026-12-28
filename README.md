@@ -1,12 +1,12 @@
 # Render
 
-Render films on the command line, from Blender scenes and from the USD and FBX files of Maya, Houdini, 3ds Max, Unreal and other 3D programs. Check your scene first, see how long the film takes, and continue from the last finished frame after a stop.
+Render films on the command line, from Blender scenes and from USD and FBX files that you export from Maya, Houdini, 3ds Max, Unreal and other 3D programs. Check your scene first, see how long the render takes, and continue a render that stopped.
 
 ![Gold teapot that turns around once](.github/images/teapot.webp)
 
-You need git, [Python](https://www.python.org/downloads/) 3.9 or newer, and [Blender](https://www.blender.org/download/) 5.2 or newer, which does the rendering. All three are free. On Windows, use `python` instead of `python3`.
+You need [git](https://git-scm.com/downloads), [Python](https://www.python.org/downloads/) 3.9 or newer, and [Blender](https://www.blender.org/download/) 5.2 or newer, which renders the film with Cycles. On Windows, type `python` where this page says `python3`.
 
-These lines get the tool, make a scene with the Utah teapot, and render it:
+In a terminal, these lines get the tool, make a scene with the Utah teapot, and render it:
 
 ```sh
 git clone https://github.com/quberanetwork/render
@@ -23,7 +23,7 @@ Frames    ━━━━━━━━━━━━━━━━━━━━  24 of 24
 Film      teapot/film.mp4
 ```
 
-The folder also has every frame as a PNG. After a stop, run the same command again: it keeps the finished frames and renders the rest. Give every film a folder of its own.
+The folder also has every frame as a PNG. If a render stops, run the same command again: it keeps the finished frames and renders the rest. Give every film its own `--out` folder.
 
 For a Blender scene of your own, choose Cycles as the engine in Render Properties.
 
@@ -31,7 +31,7 @@ For a Blender scene of your own, choose Cycles as the engine in Render Propertie
 
 ### Scenes from other programs
 
-Export your scene as USD or FBX, with its animation, cameras, lights and textures. Then render that file. You can drag it into the terminal to fill in its path:
+Export your scene as USD or FBX, with its animation, cameras, lights and textures. Then render the file. Drag it into the terminal to fill in its path:
 
 ```sh
 python3 render film robot.usd --out robot
@@ -42,23 +42,23 @@ python3 render film robot.usd --out robot
 | Maya | **File > Export All**, with `USD Export` or `FBX export` as the file type |
 | 3ds Max | **File > Export > Export**, with `USD` or `FBX` as the file type |
 | Houdini | **File > Export > Filmbox FBX**, or a USD node in the output network |
-| Unreal | Open the Level Sequence, and choose **Export** in the General Options of Sequencer |
+| Unreal | Open the Level Sequence, and choose **Export** in the General Options of Sequencer, which saves it as FBX |
 
 | File | What comes along |
 | :-- | :-- |
 | `.usd` `.usda` `.usdc` `.usdz` | Shapes, animation, skeletons, cameras, lights, materials, textures, smoke and fire |
 | `.glb` `.gltf` | Shapes, animation, skeletons, cameras, lights, materials and textures |
 | `.fbx` | Shapes, animation, skeletons, cameras, lights, colors and textures |
-| `.abc` | Shapes and cameras with all their movement, like cloth and water |
-| `.obj` `.ply` `.stl` | A model that stands still |
+| `.abc` | Moving shapes, like cloth and water, and moving cameras |
+| `.obj` `.ply` `.stl` | A model that stands still, with the colors in the file |
 
-A model on its own gets a camera that shows all of it, and soft studio light.
+The tool adds what a file still needs: a camera that shows the whole model, and soft studio light.
 
 <h2></h2>
 
 ### Check a scene
 
-`check` shows what is in a scene, what the tool adds, and what to fix before you render:
+`check` shows what is in a scene, what the tool adds, and whether it is ready to render:
 
 ```console
 $ python3 render example teapot.glb
@@ -72,14 +72,14 @@ teapot.glb
   Frames      1-24, 24 frames at 24 fps
   Resolution  1920 x 1080
   Samples     256, adaptive (noise threshold 0.02), denoised
-  Camera      Camera
+  Camera      Camera (--camera new shows the whole model)
   Files       everything is inside
   Added       soft light from a studio
 
   Ready to render.
 ```
 
-It names every missing texture, and the [render engine](docs/engine-ids.md) of a Blender scene.
+It also lists missing textures, and names the [render engine](docs/engine-ids.md) of a Blender scene.
 
 <h2></h2>
 
@@ -93,24 +93,24 @@ Scene     teapot.blend, 24 frames of 640 x 360 with 32 samples
 Machine   Apple M5 Max with Blender 5.2.3
 Frames    ━━━━━━━━━━━━━━━━━━━━  3 of 3 in 4s
 Time      0.87s for each frame, and 1.29s for the first one
-Film      about 21s for 24 frames
+Film      about 21s to render 24 frames
 ```
 
 <h2></h2>
 
 ### Choose what to render
 
-`film` and `estimate` take the settings of the scene. These options change them for one render. `python3 render film --help` shows every option:
+`film` and `estimate` take the settings of the scene. These options change them for one render, and `python3 render film --help` shows the rest:
 
 | Option | What it does |
 | :-- | :-- |
 | `--frames 1-48` | Part of the film, or a few frames: `1,5,10-20`. One frame gives a picture |
 | `--resolution 1080` | `720`, `1080`, `1440` or `2160` for widescreen, or a width and height, like `1080x1920` |
 | `--samples 256` | More samples give a cleaner picture, and take longer |
-| `--camera Side` | Another camera, by its name. `new` shows the whole model in a file from another program |
+| `--camera Side` | Another camera, by its name. In a file from another program, `new` adds one that shows the whole model |
 | `--animation Walk` | Another animation in an FBX or glTF file, by its name |
-| `--format exr` | `film` saves 16-bit EXR frames for compositing |
-| `--replace` | `film` clears an earlier render out of the folder first |
+| `--format exr` | `film` saves 16-bit EXR frames for compositing, in place of the PNGs and `film.mp4` |
+| `--replace` | `film` clears the earlier render out of the folder first |
 
 <h2></h2>
 
@@ -124,15 +124,15 @@ Packed teapot.glb into from-gltf/teapot.blend
   added: soft light from a studio
 ```
 
-In a Blender scene, image sequences, movies, volumes and caches stay where they are, and `pack` lists them.
+In a Blender scene, image sequences, movies, volumes and caches stay in their own files, and `pack` lists them.
 
 <h2></h2>
 
 ### On a server
 
-The [Dockerfile](Dockerfile) puts Blender 5.2 LTS and this tool in one image, for Linux on x86-64. Its first lines show how to build and run it.
+The [Dockerfile](Dockerfile) puts Blender 5.2 LTS and this tool in one image, for Linux on x86-64. It starts with the commands to build and run the image.
 
-With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends with exit code 0 when every scene is ready. `film` saves the time and the SHA-256 of every frame in `manifest.json`.
+With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends with exit code 0 when every scene is ready.
 
 `pip install .` adds the tool as the command `qubera-render`.
 
@@ -140,7 +140,7 @@ With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends w
 
 ### On Qubera
 
-[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It takes one `.blend` file of up to 2 GB, saved with Blender 5.2 or older. `pack` with Blender 5.2 makes that file from every format on this page. If you also have a newer Blender, add `--blender` and the path of 5.2. `check --qubera` tells you when the file is ready to send.
+[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It takes one `.blend` file of up to 2 GB, with everything inside. `pack` with Blender 5.2 makes a `.blend` from a Blender scene saved with 5.2 or older, and from every other format on this page. If you also have a newer Blender, add `--blender` and the path of 5.2. `check --qubera` tells you when it is ready to send.
 
 <h2></h2>
 

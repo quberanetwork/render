@@ -65,6 +65,7 @@ class ParseTest(unittest.TestCase):
 
     def test_resolution(self):
         self.assertEqual(cli.parse_resolution("1080"), (1920, 1080))
+        self.assertEqual(cli.parse_resolution("1080p"), (1920, 1080))
         self.assertEqual(cli.parse_resolution("4K"), (3840, 2160))
         self.assertEqual(cli.parse_resolution("1280x720"), (1280, 720))
         for bad in ("8x8", "big", "1920*1080"):
@@ -225,11 +226,41 @@ class OutputFolderTest(unittest.TestCase):
                     cli.output_folder(folder)
 
 
+class FrameTest(unittest.TestCase):
+    def test_frames_where_nothing_moves(self):
+        parser, moving = cli.build_parser(), info(frame_start=30, frame_end=54)
+        still = info(frame_start=1, frame_end=1)
+        for found, frames, near in (
+                (moving, "1-20", "30-49"), (moving, "60-99", "30-54"), (moving, "1", None),
+                (moving, "1-40", None), (still, "5-9", None)):
+            with self.subTest(frames=frames):
+                args = parser.parse_args(["film", "robot.fbx", "--out", "x", "--frames", frames])
+                source = dict.fromkeys(("format", "program", "program_version", "added", "lost",
+                                        "notes"))
+                robot = dict(found, source=source)
+                if near:
+                    with self.assertRaisesRegex(apps.AppError, "runs from frame 30 to 54, so "
+                                                "choose frames in there, like --frames " + near):
+                        cli.render_options(args, robot)
+                else:
+                    cli.render_options(args, robot)
+                del robot["source"]  # a scene from Blender itself has its own frames
+                cli.render_options(args, robot)
+
+
 class NameTest(unittest.TestCase):
     def test_paths_that_go_wrong(self):
         with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
+            for name in ("robot.jpg", "robot.ma", "robot.xyz"):
+                open(os.path.join(tmp, name), "w").close()
             for command, message in (
                     (["check", tmp], "is a folder, so choose the scene in it"),
+                    (["check", os.path.join(tmp, "robot.jpg")], "this is a picture, so choose"),
+                    (["check", os.path.join(tmp, "robot.ma")],
+                     "Save your scene as USD or FBX, then use that file. In Maya: File > "
+                     "Export All"),
+                    (["check", os.path.join(tmp, "robot.xyz")],
+                     "Save your scene as USD or FBX, then use that file.\n"),
                     (["check", os.path.join(tmp, "robot.usd")], "no such file"),
                     (["pack", "my", "robot.usd", "--out", tmp], "put quotes around a path")):
                 with self.subTest(command=command):
