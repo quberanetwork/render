@@ -8,6 +8,7 @@ import base64
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -108,14 +109,14 @@ bpy.ops.wm.alembic_export(filepath=at("abc"), start=1, end=12)
 # What a scene shows on some frames: the points of each shape, the camera, lamps and colors.
 LOOK = """
 import json, os, sys, bpy
-from mathutils import Euler
+from mathutils import Euler, Vector
 out, frames = sys.argv[-2], json.loads(sys.argv[-1])
 scene, found = bpy.context.scene, []
 for frame in frames:
     scene.frame_set(frame)
     graph = bpy.context.evaluated_depsgraph_get()
-    state = {"shapes": {}, "lamps": {}, "colors": {}, "paints": {}, "shifts": {}, "hidden": sorted(
-        thing.name for thing in scene.objects if thing.hide_render)}
+    state = {"shapes": {}, "clouds": {}, "lamps": {}, "colors": {}, "paints": {}, "shifts": {},
+             "hidden": sorted(thing.name for thing in scene.objects if thing.hide_render)}
     for shown in graph.object_instances:
         thing = shown.object
         if getattr(thing.data, "materials", None):
@@ -126,6 +127,10 @@ for frame in frames:
             state["shapes"].setdefault(thing.name, []).extend(
                 [round(part, 5) for part in shown.matrix_world @ point.co]
                 for point in thing.data.vertices)
+        elif thing.type == "VOLUME":
+            ends = [shown.matrix_world @ Vector(corner) for corner in thing.bound_box]
+            state["clouds"][thing.name] = [sorted(grid.name for grid in thing.data.grids), max(
+                corner.z for corner in ends), [paint.name for paint in thing.data.materials]]
         elif thing.type == "LIGHT":
             state["lamps"][thing.name] = [thing.data.energy, *thing.data.color]
     camera = scene.camera.evaluated_get(graph)
@@ -135,6 +140,7 @@ for frame in frames:
                       if thing.type == "CAMERA" for seen in [thing.evaluated_get(graph).data]}
     state["looks"] = [-part for part in camera.matrix_world.to_3x3().normalized().col[2]]
     state["camera"] = camera.name
+    state["far"] = camera.matrix_world.translation.length
     state["sky"] = [
         node.inputs["Strength"].default_value if node.bl_idname == "ShaderNodeBackground" else
         [round(part, 5) for row in Euler(node.inputs["Rotation"].default_value).to_matrix()
@@ -159,7 +165,7 @@ facts = {"states": found, "size": [scene.render.resolution_x, scene.render.resol
          "world": [node.bl_idname for node in scene.world.node_tree.nodes] if scene.world else None,
          "loose": len(bpy.data.cache_files) + len(bpy.data.libraries) + sum(
              1 for image in bpy.data.images if image.source in ("FILE", "TILED")
-             and not image.packed_files),
+             and not image.packed_files) + sum(1 for cloud in bpy.data.volumes if cloud.filepath),
          "pictures": [image.name for image in bpy.data.images if image.packed_file],
          "tiles": {image.name: sorted(tile.number for tile in image.tiles)
                    for image in bpy.data.images if image.source == "TILED"},
@@ -192,6 +198,21 @@ for thing in [thing for thing in scene.objects if thing.name.startswith("Flat")]
     found[thing.name] = [[colors[4 * (8 * y + x):][:3] for x in range(8)] for y in range(8)]
 with open(out, "w") as f:
     json.dump(found, f)
+"""
+
+# Smoke for three frames, as Houdini writes it: two parts with one name, a part that glows, and one
+# that says how fast it goes. Each part is a cube that is 2, 4 and 6 meters wide, or 1 meter.
+SMOKE = """
+import os, sys, openvdb
+for number in (1, 2, 3):
+    grids = []
+    for name, wide in (("density", 5), ("density", 10 * number), ("flame", 5), ("speed", 5)):
+        grid = openvdb.Vec3SGrid() if name == "speed" else openvdb.FloatGrid()
+        grid.name, grid.transform = name, openvdb.createLinearTransform(voxelSize=0.2)
+        grid.fill((-wide // 2, -wide // 2, 0), (wide // 2 - 1, wide // 2 - 1, wide - 1),
+                  (0, 0, 1) if name == "speed" else 0.8, active=True)
+        grids.append(grid)
+    openvdb.write(os.path.join(sys.argv[-1], "smoke.%d.vdb" % (1000 + number)), grids=grids)
 """
 
 # The same points, as USD itself works them out: skins, forms, places and time.
@@ -764,6 +785,59 @@ class ConvertTest(unittest.TestCase):
         for here, there in zip(color, (0.8, 0.2, 0.1)):
             self.assertAlmostEqual(here, there, 3)
 
+    def test_smoke_in_files_of_its_own(self):
+        """Every frame has its own file, and afterwards the .blend holds them all."""
+        folder = self.path("smoke")
+        os.makedirs(folder)
+        subprocess.run([BLENDER, "-b", "--factory-startup", "-noaudio", "--python-exit-code", "3",
+                        "--python-expr", SMOKE, "--", folder], check=True, capture_output=True,
+                       timeout=300)
+        part = """
+        def OpenVDBAsset "%s"
+        {
+            token fieldName = "%s"
+            int fieldIndex = %d
+            asset filePath%s
+        }"""
+        row = ".timeSamples = { 1: @smoke.1001.vdb@, 2: @smoke.1002.vdb@, 4: @smoke.1003.vdb@ }"
+        cloud = """
+    def Volume "%s"
+    {
+        rel field:density = </World/%s/Thick>
+        %s
+    }"""
+        text = usd(cloud % ("Smoke", "Smoke", "rel field:flame = </World/Smoke/Glow>" + part % (
+            "Thick", "density", 1, row) + part % ("Glow", "flame", 0, row)) + cloud % (
+                "Gone", "Gone", part % ("Thick", "density", 0, " = @gone.vdb@")) + cloud % (
+                "Later", "Later", part % ("Thick", "density", 1, " = @smoke.1003.vdb@") + """
+        token visibility.timeSamples = { 1: "invisible", 2: "inherited" }"""), end=4)
+        report, found = self.scene("smoke/moves.usda", text, (1, 2, 3, 4))
+        self.assertEqual((report["frame_start"], report["frame_end"]), (1, 4))
+        self.assertIn("the look of gray smoke and fire for 2 clouds", report["added"])
+        self.assertIn("1 cloud (Gone)", report["lost"])
+        self.assertEqual({os.path.basename(f["path"]): f["exists"] for f in report["files"]}, {
+            "smoke.1001.vdb": True, "smoke.1002.vdb": True, "smoke.1003.vdb": True,
+            "gone.vdb": False})
+        tops = []
+        for state in found["states"]:
+            kinds, top, paint = state["clouds"]["Smoke"]
+            self.assertEqual((kinds, paint), (["density", "flame"], ["Smoke"]))
+            tops.append(top)
+        self.assertEqual(["Later" in state["clouds"] for state in found["states"]],
+                         [False, True, True, True])
+        self.assertGreater(found["states"][1]["clouds"]["Later"][1], 6)
+        self.assertEqual(tops[1], tops[2])  # frame 3 has no file of its own
+        self.assertTrue(tops[0] < tops[1] < tops[3], tops)
+        self.assertGreater(tops[3], 6)
+
+        still = cloud % ("Smoke", "Smoke", part % ("Thick", "density", 1, " = @smoke.1003.vdb@"))
+        for name, text in (("a film", usd(still)), ("no time", usd(still).replace(
+                "startTimeCode = 1\n", "").replace("endTimeCode = 12\n", ""))):
+            with self.subTest(name=name):
+                report, found = self.scene("smoke/%s.usda" % name, text)
+                self.assertEqual(report["frame_start"], report["frame_end"])
+                self.assertGreater(found["states"][0]["clouds"]["Smoke"][1], 6)
+
     def test_things_that_change_in_fbx(self):
         """Blender reads places and bones. A lamp that fades, a box that comes and goes, one that is
         hidden, a camera with a target and a shape in three levels of detail need more."""
@@ -779,6 +853,7 @@ class ConvertTest(unittest.TestCase):
             for here, there in zip(paint["Base Color"], (0.8 - 0.6 * share, 0.1 + 0.8 * share, 0.1)):
                 self.assertAlmostEqual(here, there, 3)
             self.assertAlmostEqual(paint["Alpha"], 1 - 0.5 * share, 3)
+            self.assertAlmostEqual(paint["Roughness"], 0.374, 3)  # a highlight, and no mirror
         self.assertIn("Far_LOD0", found["objects"])
         for name in ("Far_LOD1", "Shut", "Behind"):
             self.assertNotIn(name, found["objects"])
@@ -1016,6 +1091,78 @@ class ConvertTest(unittest.TestCase):
                 self.assertAlmostEqual(a, b, 3)
         self.assertNotEqual(looks["turning"][0], looks["turning"][2])
 
+    def test_colors_of_another_space(self):
+        """Houdini and others can work in ACEScg. A color says so, or the whole scene, or else the
+        color card in it."""
+        card = [int(part, 16) / 255 for part in re.findall("..", (
+            "735244c29682627a9d576c438580b167bdaad67e2c505ba6c15a635e3c6c9dbc40e0a32e383d96469449"
+            "af363ce7c71fbb56950885a1f3f3f2c8c8c8a0a0a07a7a79555555343434"))]
+        card = [part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4
+                for part in card]
+        card = list(zip(card[::3], card[1::3], card[2::3]))
+        wide = [[sum(a * b for a, b in zip(row, color)) for row in (
+            (0.61309740, 0.33952315, 0.04737945), (0.07019372, 0.91635388, 0.01345240),
+            (0.02061560, 0.10956977, 0.86981463))] for color in card]
+
+        def sheet(colors):
+            return """
+    def Mesh "Card"
+    {
+        int[] faceVertexCounts = [%s]
+        int[] faceVertexIndices = %s
+        point3f[] points = %s
+        color3f[] primvars:displayColor = %s (interpolation = "uniform")
+    }""" % (", ".join(["3"] * 24), list(range(72)), [
+                (3 + n + k % 2, 0, k // 2) for n in range(24) for k in range(3)],
+                [tuple(round(part, 6) for part in color) for color in colors])
+
+        look = """
+    def Material "Look"
+    {
+        token outputs:surface.connect = </World/Look/shader.outputs:surface>
+        def Shader "shader"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.2, 0.4, 0.1)%s
+            token outputs:surface
+        }
+    }"""
+        film = """
+    def RenderSettings "Settings"
+    {
+        uniform token renderingColorSpace = "%s"
+    }"""
+        same, changed = (0.2, 0.4, 0.1), (0.08397, 0.42922, 0.05891)
+        for name, more, wanted, said in (
+                ("said", look % ' (colorSpace = "lin_ap1_scene")', changed, False),
+                ("screen", look % ' (colorSpace = "srgb_texture")', (0.03310, 0.13287, 0.01002),
+                 False),
+                ("plain", look % ' (colorSpace = "lin_rec709")' + film % "ACEScg", same, True),
+                ("whole", look % "" + film % "ACEScg", changed, True),
+                ("card", look % "" + sheet(wide), changed, True),
+                ("other card", look % "" + sheet(card), same, False)):
+            with self.subTest(name=name):
+                report, found = self.scene(name + ".usda", usd(
+                    box("Box", "        rel material:binding = </World/Look>") + more, end=1))
+                for here, there in zip(found["states"][0]["colors"]["Look"]["Base Color"], wanted):
+                    self.assertAlmostEqual(here, there, 3)
+                self.assertEqual(any("ACEScg" in text for text in report["notes"]), said)
+
+    def test_a_lamp_with_a_color(self):
+        """Blue light looks dark, and it is as much light as white light."""
+        lamps = []
+        for name, color in (("white", "1, 1, 1"), ("blue", "0.02, 0.02, 1")):
+            _, found = self.scene(name + ".usda", usd(box() + """
+    def DistantLight "Sun"
+    {
+        color3f inputs:color = (%s)
+        float inputs:intensity = 900
+        double3 xformOp:rotateXYZ = (50, 0, 30)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }""" % color, end=1))
+            lamps.append(found["states"][0]["lamps"]["Sun"][0])
+        self.assertLess(abs(lamps[0] / lamps[1] - 1), 0.1, lamps)
+
     def test_a_part_that_is_not_there(self):
         """The rest of the scene still comes, and the report names the part."""
         parts = '\n    def "Tree" (references = @parts/tree.usda@) {}'
@@ -1029,6 +1176,36 @@ class ConvertTest(unittest.TestCase):
     }""", end=1))
         self.assertTrue(any("sunset.exr" in text for text in report["lost"]), report["lost"])
         self.assertEqual(report["counts"]["missing_images"], 1)
+
+    def test_a_camera_close_to_a_wall(self):
+        """The wall fills the picture, and all of its corners are outside it."""
+        for turn, wanted in ((0, True), (180, False)):
+            with self.subTest(turn=turn):
+                report = self.convert(self.write("near.usda", usd(box() + """
+    def Camera "Near"
+    {
+        double3 xformOp:translate = (0, 0, 1.5)
+        double3 xformOp:rotateXYZ = (%d, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }""" % turn, end=1)))
+                self.assertEqual(report["camera"] == "Near", wanted)
+                self.assertEqual(any("looks past it" in text for text in report["added"]),
+                                 not wanted)
+
+    def test_a_figure_on_one_plane(self):
+        """The plane is a floor, so the camera looks at the figure and not at the plane."""
+        plane = """
+    def Mesh "Plane"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3, -3, -1), (3, -3, -1), (3, 3, -1), (-3, 3, -1)]
+    }"""
+        far = []
+        for text in (box(), box() + plane):
+            _, found = self.scene("figure.usda", usd(text, end=1))
+            far.append(found["states"][0]["far"])
+        self.assertLess(abs(far[1] / far[0] - 1), 0.02, far)
 
     def test_the_camera_that_the_file_marks(self):
         cameras = "".join("""
@@ -1286,8 +1463,9 @@ def fbx(view=False):
         '"LocalStop", "KTime", "Time", "",%d' % (24 * tick)))
     add(81, "AnimationLayer", "", ("AnimLayer", "Base"), "")
     links.append('"OO",81,80')
-    add(90, "Material", "", ("Material", "Paint"), "\t\tVersion: 102\n\t\tShadingModel: \"lambert\""
-        "\n" + settings('"DiffuseColor", "Color", "", "A",0.8,0.1,0.1'))
+    add(90, "Material", "", ("Material", "Paint"), "\t\tVersion: 102\n\t\tShadingModel: \"phong\""
+        "\n" + settings('"DiffuseColor", "Color", "", "A",0.8,0.1,0.1',
+                        '"ShininessExponent", "Number", "", "A",100'))
     add(91, "Texture", "", ("Texture", "Wood"), "\t\tType: \"TextureVideoClip\"\n\t\tFileName: "
         "\"PICTURE\"\n\t\tRelativeFilename: \"PICTURE\"")
     links.append('"OP",91,90, "DiffuseColor"')

@@ -24,6 +24,7 @@ This file stands on its own: it imports nothing else from this project.
 
 import base64
 import faulthandler
+import importlib.util
 import json
 import math
 import mmap
@@ -51,7 +52,7 @@ PICTURES = {
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".hdr", ".tga", ".bmp", ".webp", ".psd",
     ".dds", ".jp2", ".tx", ".gif", ".sgi", ".rgb", ".cin", ".dpx",
 }
-VERSION = 6
+VERSION = 7
 MAX_BYTES = 4 * 2 ** 30  # of a scene with everything beside it
 MAX_FILES = 20000
 MAX_FRAMES = 100000
@@ -85,6 +86,7 @@ class Report:
         self.filmed = None  # the name of the camera that the file marks for the film
         self.wanted = None  # the name of the animation that was asked for
         self.film = None  # the width and height that were asked for
+        self.quick = False  # only a look at the file, without a .blend
         self.files, self.added, self.lost, self.notes = [], [], [], []
         self.pictures, self.places, self.raised = {}, [], []
 
@@ -916,7 +918,8 @@ def as_light(material):
 
 
 def fbx_colors(root, program):
-    """The color of a metal has a place of its own in FBX. Without it a metal is black."""
+    """The color of a metal has a place of its own in FBX. Without it a metal is black. And the
+    older materials say how narrow a highlight is: give it the same width in Blender."""
     said = {}
     for node in (root.get("Objects") or Node("")).all("Material"):
         said.setdefault(fbx_name(node), node.properties())
@@ -933,6 +936,12 @@ def fbx_colors(root, program):
                     color.default_value = (*shine, 1)
                     shader.inputs["Metallic"].default_value = 1.0
                     break
+        narrow = [part for part in found.get("ShininessExponent") or found.get("Shininess") or ()
+                  if isinstance(part, (int, float)) and part >= 0]
+        gloss = shader.inputs["Roughness"]
+        if narrow and not any("|" in str(name) for name in found) and not gloss.is_linked and (
+                abs(gloss.default_value - max(0, 1 - math.sqrt(narrow[0]) / 10)) < 0.02):
+            gloss.default_value = (2 / (narrow[0] + 2)) ** 0.25  # Blender makes a mirror of 100
         if program == "Cinema 4D":
             as_light(material)
 
@@ -1517,6 +1526,7 @@ def import_usd(path, folder, work, report, scene):
                 cover.pseudoRoot.SetInfo(key, root.pseudoRoot.GetInfo(key))
         flat = Usd.Stage.Open(cover).Flatten(False)
         flat.timeCodesPerSecond = flat.framesPerSecond = rate
+        usd_color_spaces(flat, report)
         stage = Usd.Stage.Open(flat)
     except Tf.ErrorException:
         raise Refuse("the USD file is damaged, so export it again")
@@ -1591,7 +1601,8 @@ def import_usd(path, folder, work, report, scene):
     for owner in bpy.data.objects:
         if "qr_seen" in owner:
             del owner["qr_seen"]
-    usd_left(stage, report)
+    kept = usd_clouds(stage, made, frames, work, report)
+    usd_left(stage, kept, report)
     return span
 
 
@@ -1621,10 +1632,183 @@ def usd_film(root, stage, made, report):
                 return
 
 
-def usd_left(stage, report):
-    """Name the shapes that Blender has no form for, and the clouds: those stay in files of their
-    own, which a .blend cannot hold."""
-    from pxr import Usd, UsdGeom
+FIRE = ("flame", "flames", "fire", "heat", "burn")  # what programs call the part that glows
+
+
+def usd_clouds(stage, made, frames, work, report):
+    """Smoke stands in files of its own, often one for each frame. Put the parts that the scene
+    shows in a row of new files, one for each frame. keep_clouds() stores them in the scene."""
+    from pxr import UsdGeom, UsdVol
+    kept, looks = set(), []
+    if importlib.util.find_spec("openvdb") is None:  # a Blender that somebody built without it
+        return kept
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdVol.Volume):
+            continue
+        blocks = made.get(str(prim.GetPath()), [])  # an only child can be one with its group
+        owners = [owner for owner in bpy.data.objects if owner.type == "VOLUME" and (
+            owner in blocks or owner.data in blocks)]
+        fields = {str(name): UsdVol.FieldAsset(stage.GetPrimAtPath(place)) for name, place
+                  in UsdVol.Volume(prim).GetFieldPaths().items() if stage.GetPrimAtPath(place)}
+        parts = []  # for each frame: (part, file, its name in that file, which one of that name)
+        for frame in frames:
+            said = [(name, *(setting.Get(frame) for setting in (
+                field.GetFilePathAttr(), field.GetFieldNameAttr(), field.GetFieldIndexAttr())))
+                for name, field in fields.items()]
+            parts.append(tuple((name, path.resolvedPath or path.path, str(title or name),
+                                index or 0) for name, path, title, index in said if path))
+        size = sum(os.path.getsize(path) for path in {part[1] for listed in parts
+                                                      for part in listed} if os.path.isfile(path))
+        step = max(1, math.ceil(size / MAX_BAKE))
+        if step > 1:
+            report.say("notes", "the smoke is very detailed, so it changes on every %s frame" % (
+                "second" if step == 2 else "%dth" % step))
+        if report.quick:  # a few moments say where the smoke is
+            step = max(step, math.ceil(len(frames) / 3))
+        row = Cloud(os.path.join(work, "cloud %d" % (len(looks) + 1)))
+        for number in range(len(frames)):
+            row.add(number, parts[number - number % step])
+        if not row.kinds:
+            continue
+        color, thick, own = usd_smoke(prim)
+        color = color or UsdGeom.Gprim(prim).GetDisplayColorAttr().Get(frames[0])
+        material = smoke(row, color, thick)
+        looks.append(own)
+        for owner in owners:
+            data = owner.data
+            data.filepath, data.is_sequence = row.first, len(row.found) > 1
+            data.frame_start, data.frame_duration, data.frame_offset = frames[0], len(frames), 0
+            data.materials.clear()
+            data.materials.append(material)
+            kept.add(data)
+    if looks.count(False):
+        report.say("added", "the look of gray smoke%s for %s" % (
+            " and fire" if any("fire" in material for material in bpy.data.materials) else "",
+            count(looks.count(False), "cloud")))
+    return kept
+
+
+class Cloud:
+    """The files of one cloud, in the order of the film."""
+
+    def __init__(self, folder):
+        self.folder, self.found = folder, {}
+        self.first, self.kinds, self.most, self.wide = "", {}, {}, 0.0
+
+    def add(self, number, key):
+        there = os.path.join(self.folder, "cloud_%06d.vdb" % (number + 1))
+        if key not in self.found:
+            os.makedirs(self.folder, exist_ok=True)
+            self.found[key] = there if self._write(key, there) else None
+        elif self.found[key]:
+            try:
+                os.link(self.found[key], there)
+            except OSError:
+                shutil.copyfile(self.found[key], there)
+        self.first = self.first or self.found[key] or ""
+
+    def _write(self, key, there):
+        import openvdb
+        grids = []
+        for name, path, title, index in key:
+            grid = self._read(path, title, index)
+            if grid is None or grid.valueTypeName not in ("float", "double", "half", "vec3s") or (
+                    str(grid.gridClass) == "level set") or not grid.activeVoxelCount():
+                continue
+            if grid.valueTypeName == "vec3s" and name not in ("Cd", "color"):
+                continue  # how fast it goes, which nobody sees
+            grid = grid.copy()
+            grid.name, grid.saveFloatAsHalf = name, True
+            grids.append(grid)
+            self.kinds[name] = grid.valueTypeName
+            if grid.valueTypeName != "vec3s":
+                self.most[name] = max(self.most.get(name, 0), float(grid.evalMinMax()[1]))
+                low, high = grid.evalActiveVoxelBoundingBox()
+                self.wide = max(self.wide, max((b - a + 1) * step for a, b, step in zip(
+                    low, high, grid.transform.voxelSize())))
+        if grids:
+            openvdb.write(there, grids=grids)
+        return bool(grids)
+
+    def _read(self, path, title, index):
+        """One grid from a file, where several can have the same name."""
+        import openvdb
+        from pxr import Ar
+        if Ar.IsPackageRelativePath(path):
+            inside = Ar.GetResolver().OpenAsset(Ar.ResolvedPath(path))
+            path = os.path.join(self.folder, "packed.vdb")
+            with open(path, "wb") as out:
+                out.write(inside.GetBuffer() if inside else b"")
+        try:
+            names = [grid.name for grid in openvdb.readAllGridMetadata(path)]
+            same = names.count(title)
+            if same > 1:
+                title = "%s[%d]" % (title, min(max(index, 0), same - 1))
+            return openvdb.read(path, title if same or len(names) != 1 else names[0])
+        except (OSError, RuntimeError, ValueError, KeyError, LookupError):
+            return None
+
+
+def usd_smoke(prim):
+    """(color, density, whether the file says so) of the smoke in a cloud."""
+    from pxr import Usd, UsdShade
+    material = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
+    for part in Usd.PrimRange(material.GetPrim()) if material else ():
+        shader = UsdShade.Shader(part)
+        said = {entry.GetBaseName().lower(): entry.Get() for entry in shader.GetInputs()} if (
+            shader) else {}
+        color = next((said[name] for name in ("scatter_color", "smokecolor", "albedo", "color")
+                      if hasattr(said.get(name), "__len__") and len(said[name]) == 3), None)
+        thick = next((said[name] for name in ("density", "densityscale", "density_scale")
+                      if isinstance(said.get(name), float)), None)
+        if color is not None and "volume" in str(shader.GetIdAttr().Get()).lower():
+            return [tuple(color)], thick, True
+    return None, None, False
+
+
+def smoke(row, color, thick):
+    """A material for a cloud: smoke, and a glow in the place of its fire."""
+    material = bpy.data.materials.new("Smoke")
+    if not material.node_tree:
+        material.use_nodes = True
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.clear()
+    look, end = nodes.new("ShaderNodeVolumePrincipled"), nodes.new("ShaderNodeOutputMaterial")
+    look.location, end.location = (-300, 0), (0, 0)
+    links.new(look.outputs[0], end.inputs["Volume"])
+    fire = next((name for name in FIRE if name in row.most), None)
+    dense = "density" if "density" in row.most else next(
+        (name for name in row.most if name != fire), fire)
+    look.inputs["Density Attribute"].default_value = dense
+    look.inputs["Color"].default_value = (*(color[0] if color else (0.5, 0.5, 0.5)), 1)
+    look.inputs["Color Attribute"].default_value = next(
+        (name for name in ("Cd", "color") if row.kinds.get(name) == "vec3s"), "")
+    through = row.most.get(dense, 1) * row.wide  # thin smoke would not be seen at all
+    look.inputs["Density"].default_value = thick or max(1.0, 4 / max(through, 1e-6))
+    if fire:
+        material["fire"] = True
+        part, ramp = nodes.new("ShaderNodeAttribute"), nodes.new("ShaderNodeValToRGB")
+        size, power = nodes.new("ShaderNodeMath"), nodes.new("ShaderNodeMath")
+        part.location, size.location = (-1000, -200), (-820, -200)
+        ramp.location, power.location = (-620, -120), (-620, -380)
+        part.attribute_name = fire
+        size.operation = power.operation = "MULTIPLY"
+        size.inputs[1].default_value = 1 / max(row.most[fire], 1e-6)
+        power.inputs[1].default_value = 30 / max(row.wide, 1e-6)
+        colors = ramp.color_ramp.elements
+        colors[0].color, colors[1].color = (0.5, 0.03, 0.0, 1), (1.0, 0.75, 0.35, 1)
+        colors.new(0.45).color = (1.0, 0.22, 0.02, 1)
+        links.new(part.outputs["Fac"], size.inputs[0])
+        links.new(size.outputs[0], ramp.inputs[0])
+        links.new(size.outputs[0], power.inputs[0])
+        links.new(ramp.outputs[0], look.inputs["Emission Color"])
+        links.new(power.outputs[0], look.inputs["Emission Strength"])
+    return material
+
+
+def usd_left(stage, kept, report):
+    """Name the shapes that Blender has no form for, and the clouds without a file."""
+    from pxr import UsdGeom
     left = {}
     for prim in stage.Traverse():
         if prim.GetTypeName() in ("NurbsPatch", "TetMesh", "HermiteCurves"):
@@ -1632,7 +1816,7 @@ def usd_left(stage, report):
             if shown.ComputeVisibility() != "invisible" and shown.ComputePurpose() in (
                     "default", "render"):
                 left.setdefault(str(prim.GetTypeName()), []).append(prim.GetName())
-    for volume in list(bpy.data.volumes):
+    for volume in [volume for volume in bpy.data.volumes if volume not in kept]:
         for owner in [owner for owner in bpy.data.objects if owner.data == volume]:
             left.setdefault("cloud", []).append(owner.name)
             bpy.data.objects.remove(owner)
@@ -1932,6 +2116,104 @@ def usd_skeletons(stage):
                         "skel:joints").HasAuthoredValue():
                     UsdSkel.BindingAPI.Apply(prim).CreateJointsAttr(order.Get())
                 above = above.GetParent()
+
+
+# From the colors that a program works in to those of Blender, and the names of those colors.
+WIDE_COLORS = {
+    "ACEScg": ((1.70505099, -0.62179212, -0.08325887), (-0.13025642, 1.14080474, -0.01054832),
+               (-0.02400336, -0.12896898, 1.15297233)),
+    "ACES2065-1": ((2.52168619, -1.13413099, -0.38755520), (-0.27647991, 1.37271909, -0.09623917),
+                   (-0.01537806, -0.15297534, 1.16835340)),
+    "P3": ((1.22494018, -0.22494018, 0), (-0.04205695, 1.04205695, 0),
+           (-0.01963755, -0.07863605, 1.09827360)),
+    "Rec.2020": ((1.66049100, -0.58764114, -0.07284986), (-0.12455047, 1.13289990, -0.00834942),
+                 (-0.01815076, -0.10057890, 1.11872966))}
+# The 24 colors of the card that makers put in a scene to check their colors, as a screen has them.
+COLOR_CARD = np.array([int(part, 16) for part in re.findall("..", (
+    "735244c29682627a9d576c438580b167bdaad67e2c505ba6c15a635e3c6c9dbc40e0a32e383d96469449af363c"
+    "e7c71fbb56950885a1f3f3f2c8c8c8a0a0a07a7a79555555343434"))]).reshape(-1, 3)
+
+
+def color_space(name):
+    """(the name in WIDE_COLORS or None, whether the numbers are those of a screen)."""
+    name = re.sub(r"[^a-z0-9]", "", str(name).lower())
+    wide = next((space for mark, space in (
+        ("acescg", "ACEScg"), ("ap1", "ACEScg"), ("aces2065", "ACES2065-1"), ("ap0", "ACES2065-1"),
+        ("p3", "P3"), ("2020", "Rec.2020")) if mark in name), None)
+    return wide, ("srgb" in name or "g22" in name or "gamma22" in name) and "lin" not in name
+
+
+def plain_colors(value, space):
+    """A color or a list of colors, in the colors of Blender."""
+    wide, screen = space
+    found = np.array(value, dtype=np.float64)
+    rows = found.reshape(-1, found.shape[-1])
+    if screen:
+        rows[:, :3] = np.where(rows[:, :3] <= 0.04045, rows[:, :3] / 12.92,
+                               ((np.maximum(rows[:, :3], 0) + 0.055) / 1.055) ** 2.4)
+    if wide:
+        rows[:, :3] = np.maximum(rows[:, :3] @ np.array(WIDE_COLORS[wide]).T, 0)
+    if found.ndim == 1:
+        return type(value)(*(float(part) for part in rows[0]))
+    return type(value).FromNumpy(rows.astype(np.asarray(value).dtype))
+
+
+def card_says(value):
+    """The colors of a scene with a color card in it: only the right ones fit the card."""
+    colors = np.unique(np.round(np.array(value, dtype=np.float64)[:, :3], 5), axis=0)
+    if not 20 <= len(colors) <= 40:
+        return None
+    away = {}
+    for wide in (None, *WIDE_COLORS):
+        light = np.clip(colors @ np.array(WIDE_COLORS[wide]).T if wide else colors, 0, 1)
+        screen = np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+        away[wide] = np.abs(screen[None] * 255 - COLOR_CARD[:, None]).max(2).min(1).mean()
+    best = min(away, key=away.get)
+    return best if best and away[best] < 3 and away[best] * 3 < away[None] else None
+
+
+def usd_color_spaces(layer, report):
+    """Programs can work in other colors than Blender. The file says so at a color, at a part or
+    for the whole scene, and else a color card in the scene does."""
+    from pxr import Sdf
+    listed, parts, whole = [], {}, None
+
+    def look(place):
+        nonlocal whole
+        spec = layer.GetAttributeAtPath(place) if place.IsPropertyPath() else None
+        if spec is None:
+            return
+        if spec.name == "renderingColorSpace" and spec.default:
+            whole = color_space(spec.default)[0] or whole
+        elif spec.name == "colorSpace:name" and spec.default:
+            parts[place.GetPrimPath()] = color_space(spec.default)
+        elif spec.typeName.role == Sdf.ValueRoleNames.Color:
+            listed.append(spec)
+
+    layer.Traverse(Sdf.Path.absoluteRootPath, look)
+    card = False
+    if whole is None:
+        for spec in listed:
+            if spec.name == "primvars:displayColor" and spec.default and len(spec.default) >= 24:
+                whole = whole or card_says(spec.default)
+        card = whole is not None
+    for spec in listed:
+        said = spec.GetInfo("colorSpace") if spec.HasInfo("colorSpace") else ""
+        space, above = color_space(said) if said else None, spec.path.GetPrimPath()
+        while space is None and parts and not above.isEmpty and above != Sdf.Path.absoluteRootPath:
+            space, above = parts.get(above), above.GetParentPath()
+        space = space or (whole, False)
+        if not any(space):
+            continue
+        spec.ClearInfo("colorSpace")
+        if spec.default is not None:
+            spec.default = plain_colors(spec.default, space)
+        for moment in layer.ListTimeSamplesForPath(spec.path):
+            layer.SetTimeSample(spec.path, moment, plain_colors(
+                layer.QueryTimeSample(spec.path, moment), space))
+    if whole:
+        report.say("notes", "the colors in this file are %s colors%s, and the scene shows them as "
+                   "they were chosen" % (whole, ", as its color card says" if card else ""))
 
 
 def usd_colors(stage):
@@ -2856,6 +3138,8 @@ class Pattern:
         said = space("file").lower()
         if not wide or "raw" in said or "data" in said or value("sourceColorSpace") == "raw":
             image.colorspace_settings.name = "Non-Color"
+        elif color_space(said)[0] == "ACEScg":
+            image.colorspace_settings.name = "ACEScg"
         elif "lin" in said:
             image.colorspace_settings.name = "Linear Rec.709"
         elif "srgb" in said:
@@ -3635,6 +3919,8 @@ def start_later(span, report):
         stretch(curve, later=-first)
     for cache in bpy.data.cache_files:
         cache.frame_offset -= first
+    for volume in bpy.data.volumes:
+        volume.frame_start -= first
     for data in bpy.data.lights:
         if "qr_frames" in data:
             data["qr_frames"] = [frame - first for frame in data["qr_frames"]]
@@ -3748,6 +4034,19 @@ class Shape:
         animate(keys, "eval_time", self.frames, [places[key] for key in self.used])
 
 
+def keep_clouds(scene, frames):
+    """Store the files of each cloud in the scene itself."""
+    for owner in things(scene, "VOLUME"):
+        data = owner.data
+        if not data.is_sequence:  # it stands still: take it on a frame where it is in view
+            hides = [curve for curve in curves_of(owner) if curve.data_path == "hide_viewport"]
+            scene.frame_set(next((frame for frame in frames if not any(
+                curve.evaluate(frame) > 0.5 for curve in hides)), frames[0]))
+        bake_geometry(owner, frames if data.is_sequence else frames[:1])
+        data.is_sequence, data.filepath = False, ""
+    scene.frame_set(frames[0])
+
+
 def follow_shape(mesh):
     """Normals that are fixed in space stay behind when a shape bends. Returns them, so that they
     can be set again in the form that bends along."""
@@ -3779,14 +4078,20 @@ def bake_geometry(owner, frames):
         group.links.new(paint.outputs[0], end.inputs[0])
     modifier = owner.modifiers.new("Movement", "NODES")
     modifier.node_group = group
-    place = max(n for n, m in enumerate(owner.modifiers) if m.type == "MESH_SEQUENCE_CACHE")
+    place = max((n for n, m in enumerate(owner.modifiers) if m.type == "MESH_SEQUENCE_CACHE"),
+                default=-1)
     owner.modifiers.move(len(owner.modifiers) - 1, place + 1)
     settings = modifier.bakes[0]
-    settings.bake_mode, settings.bake_target = "ANIMATION", "PACKED"
+    settings.bake_mode = "ANIMATION" if len(frames) > 1 else "STILL"
+    settings.bake_target = "PACKED"
     settings.use_custom_simulation_frame_range = True
     settings.frame_start, settings.frame_end = frames[0], frames[-1]
+    helper = bpy.data.objects.new("Bake", None)  # Blender asks for a chosen object in plain sight
+    bpy.context.scene.collection.objects.link(helper)
+    bpy.context.view_layer.objects.active = helper
     bpy.ops.object.geometry_node_bake_single(
         session_uid=owner.session_uid, modifier_name=modifier.name, bake_id=settings.bake_id)
+    bpy.data.objects.remove(helper)
     for other in owner.modifiers:
         other.show_viewport = True
 
@@ -3984,7 +4289,8 @@ def link_is_white_or_black(value):
 def empty_materials():
     """A material without a shader renders black. Let it count as no material."""
     empty = [material for material in bpy.data.materials if not material.node_tree or not any(
-        node.bl_idname == "ShaderNodeOutputMaterial" and node.inputs["Surface"].is_linked
+        node.bl_idname == "ShaderNodeOutputMaterial" and (
+            node.inputs["Surface"].is_linked or node.inputs["Volume"].is_linked)
         for node in material.node_tree.nodes)]
     if empty:
         bpy.data.batch_remove(empty)
@@ -4120,7 +4426,9 @@ def subject(moments):
     while len(left) > 1:
         rest = np.concatenate([whole[name] for name in left[1:]])
         times = size_of(whole[left[0]]) / (size_of(rest) or 1e9)
-        if (times < 3 or not surrounds(whole[left[0]], rest)
+        data = getattr(bpy.data.objects.get(left[0]), "data", None)
+        plain = 0 < len(getattr(data, "polygons", ())) <= 4  # one plane is a floor or a backdrop
+        if (times < (1.8 if plain else 3) or not surrounds(whole[left[0]], rest)
                 or times < 30 and detail(left[:1]) > 2 * detail(left[1:])):  # it is the model
             break
         left.pop(0)
@@ -4238,6 +4546,30 @@ def view_of(scene, camera, moments):
     return best
 
 
+def meets(scene, camera, moments):
+    """Whether a camera has something in front of it. A wall can fill the picture with all of its
+    corners outside."""
+    spots = [(n + 0.5) / 8 for n in range(8)]
+    for found in moments_with_frames(scene, moments):
+        graph = bpy.context.evaluated_depsgraph_get()
+        eye = camera.evaluated_get(graph)
+        origin, ahead = eye.matrix_world.translation, -eye.matrix_world.col[2].to_3d()
+        _, right, low, top = (eye.matrix_world @ corner for corner in
+                              eye.data.view_frame(scene=scene))
+        boxes = [(points.min(0), points.max(0)) for name, points in found.items()
+                 if getattr(scene.objects.get(name), "type", "") != "MESH"]  # smoke, for one
+        for spot in (low + (right - low) * x + (top - low) * y for x in spots for y in spots):
+            start, way = (spot, ahead) if eye.data.type == "ORTHO" else (origin, spot - origin)
+            if scene.ray_cast(graph, start, way.normalized())[0]:
+                return True
+            with np.errstate(divide="ignore", invalid="ignore"):
+                for here, there in boxes:
+                    sides = np.array([here - start, there - start]) / np.array(way)
+                    if np.nanmin(sides.max(0)) >= max(0, np.nanmax(sides.min(0))):
+                        return True
+    return False
+
+
 def moments_with_frames(scene, moments):
     for found, frame in zip(moments, scene["qr_moments"]):
         scene.frame_set(frame)
@@ -4305,7 +4637,7 @@ def choose_camera(scene, wanted, moments, report):
     def shows(camera):
         seen, fills = view_of(scene, camera, moments)
         if not is_view(camera) or moving(camera):
-            return seen > 0
+            return seen > 0 or meets(scene, camera, moments)
         return camera.data.type != "ORTHO" and seen > 0.7 and fills > 0.3
 
     if scene.camera is None or is_view(scene.camera):
@@ -4605,7 +4937,7 @@ def test_picture(scene, work, frame, white=None):
     shape = values[values[:, 3] > 0.9]
     if len(shape) < 8:
         return None
-    light = np.nan_to_num(shape[:, :3] @ np.array([0.2126, 0.7152, 0.0722]))
+    light = np.nan_to_num(shape[:, :3]).max(1)  # blue light is light too, and never looks bright
     return float((light < 0.008).mean()), float(np.percentile(light, 90))
 
 
@@ -4729,8 +5061,9 @@ def find_file(options, work):
 def film_span(span, report):
     """First and last frame: what the file says, or else where its keyframes are."""
     moving = moving_span()
-    baked = any(node.bl_idname == "GeometryNodeBake"
-                for group in bpy.data.node_groups for node in group.nodes)
+    baked = any(bake.bake_mode == "ANIMATION" for owner in bpy.data.objects
+                for modifier in owner.modifiers if modifier.type == "NODES"
+                for bake in modifier.bakes)
     if moving is None and not baked:
         first = int(span[0]) if span else 1
         if span and span[1] > span[0]:
@@ -4748,7 +5081,7 @@ def film_span(span, report):
 def convert(options, report, work):
     path, folder, kind = find_file(options, work)
     quick = bool(options.get("facts_only"))
-    report.facts["format"] = KINDS[kind]
+    report.facts["format"], report.quick = KINDS[kind], quick
     report.wanted, report.film = options.get("animation"), options.get("resolution")
     if report.wanted and KINDS[kind] not in ("FBX", "glTF"):
         raise no_animation(report.wanted, ())
@@ -4777,6 +5110,8 @@ def convert(options, report, work):
             raise Refuse("the film has %d frames, and %d is the most" % (len(frames), MAX_FRAMES),
                          "too_big")
         bake_caches(scene, frames if not quick else some_frames(frames, 3), report)
+    if not quick:
+        keep_clouds(scene, frames if span else range(1, 2))
     scene.frame_start, scene.frame_end = film_span(span, report)
     frames = range(scene.frame_start, scene.frame_end + 1)
     pack_pictures(folder, work, report)
@@ -4869,7 +5204,8 @@ def tell(scene, about, materials, report):
 def save(path):
     path = os.path.abspath(path)
     bpy.data.orphans_purge(do_recursive=True)
-    bpy.ops.wm.save_as_mainfile(filepath=path, compress=True, copy=True)
+    bpy.ops.wm.save_as_mainfile(filepath=path, compress=True, copy=True,
+                                relative_remap=not bpy.data.volumes)  # 5.2 finds a path in none
     if not os.path.isfile(path):
         raise Refuse("saving the scene failed: make room on the disk, then try again")
 

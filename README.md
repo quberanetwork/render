@@ -46,7 +46,8 @@ python3 render film robot.usd --out robot
 
 | File | What comes along |
 | :-- | :-- |
-| `.usd` `.usda` `.usdc` `.usdz` `.glb` `.gltf` | Shapes, animation, skeletons, cameras, lights, materials and textures |
+| `.usd` `.usda` `.usdc` `.usdz` | Shapes, animation, skeletons, cameras, lights, materials, textures, smoke and fire |
+| `.glb` `.gltf` | Shapes, animation, skeletons, cameras, lights, materials and textures |
 | `.fbx` | Shapes, animation, skeletons, cameras, lights, colors and textures |
 | `.abc` | Shapes and cameras with all their movement, like cloth and water |
 | `.obj` `.ply` `.stl` | A model that stands still |
