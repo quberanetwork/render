@@ -18,7 +18,7 @@ python3 render film teapot.blend --out teapot
 ```text
 $ python3 render film teapot.blend --out teapot
 Scene     teapot.blend, 24 frames of 640 x 360 with 32 samples
-Machine   Apple M5 Ultra with Blender 5.2.3
+Hardware  Apple M5 Ultra with Blender 5.2.3
 Frames    ━━━━━━━━━━━━━━━━━━━━  24 of 24
 Film      teapot/film.mp4
 ```
@@ -93,7 +93,7 @@ It also lists missing textures, and names the [render engine](docs/engine-ids.md
 ```text
 $ python3 render estimate teapot.blend
 Scene     teapot.blend, 24 frames of 640 x 360 with 32 samples
-Machine   Apple M5 Max with Blender 5.2.3
+Hardware  Apple M5 Max with Blender 5.2.3
 Frames    ━━━━━━━━━━━━━━━━━━━━  3 of 3 in 4s
 Time      0.87s for each frame, and 1.29s for the first one
 Film      about 21s to render 24 frames

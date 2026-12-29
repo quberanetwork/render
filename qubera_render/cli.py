@@ -587,7 +587,7 @@ class Progress:
     def __call__(self, line):
         kind, rest = line.split(" ", 1)
         if kind == "QR-DEVICE":
-            row("Machine", describe_device(json.loads(rest)))
+            row("Hardware", describe_device(json.loads(rest)))
             if self.live:
                 self.draw()
         else:

@@ -61,7 +61,7 @@ def page():
 def comparable(text):
     for pattern, stand_in in (
             (r"Blender [\d.]+( LTS)?", "Blender"),
-            (r"^Machine   .*$", "Machine"),
+            (r"^Hardware  .*$", "Hardware"),
             (r"\d+ x \d+", "SIZE"),
             (r"with \d+ samples?", "with SAMPLES"),
             (r" in (\d+m )?\d+s$", ""),

@@ -119,7 +119,7 @@ class ProgressTest(unittest.TestCase):
 
     def test_log(self):
         self.assertEqual(self.follow(terminal=False).splitlines(), [
-            "Machine   Apple M5 Max with Blender 5.2.3", "Frame     2 in 1.2s",
+            "Hardware  Apple M5 Max with Blender 5.2.3", "Frame     2 in 1.2s",
             "Frame     3 in 1.2s", "Frame     4 in 1.2s"])
 
     def test_terminal(self):
