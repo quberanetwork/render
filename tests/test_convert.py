@@ -878,11 +878,25 @@ class ConvertTest(unittest.TestCase):
         for state, view in zip(found["states"], (40, 30, 20)):
             self.assertAlmostEqual(state["lens"], 2 * math.tan(math.radians(view / 2)), 3)
 
+    def test_a_wheel_with_two_keys_in_fbx(self):
+        """A key holds a position, and after a full turn that is the one of the start. The shortest
+        way between the two is then no turn at all, and after 270 degrees it is 90 degrees back."""
+        for turn, shortest in (90, 90), (180, 180), (270, -90), (360, 0), (720, 0):
+            with self.subTest(turn=turn):
+                self.assertEqual(180 - (180 - turn) % 360, shortest)
+                _, found = self.scene("wheel-%d.fbx" % turn, fbx(few=turn), range(25))
+                corners = found["states"][0]["shapes"]["Big"]
+                for frame, state in enumerate(found["states"]):  # the film makes the whole turn
+                    angle = math.radians(turn * frame / 24)
+                    self.assert_same_points(state["shapes"]["Big"], [
+                        (x * math.cos(angle) - y * math.sin(angle) + 0.025 * frame,
+                         x * math.sin(angle) + y * math.cos(angle), z) for x, y, z in corners], 1e-4)
+
     def test_movement_with_few_keys_in_fbx(self):
         """Blender only looks at the keys of a thing. A wheel with a key for each full turn stands
         still then, and what starts slowly goes at one speed. The keys that the converter adds stand
         in another place in the binary form, and there the newest files count in larger numbers."""
-        text, frames = fbx(few=True), (0, 3, 6, 11, 12, 18, 24)
+        text, frames = fbx(few=720), (0, 3, 6, 11, 12, 18, 24)
         for name, data in (("text", text), ("binary", binary(text)), ("new", binary(text, 7500))):
             with self.subTest(name=name):
                 report, found = self.scene("few-%s.fbx" % name, data, frames)
@@ -1587,7 +1601,7 @@ def binary(text, version=7400):
     return b"Kaydara FBX Binary  \0\x1a\0" + struct.pack("<I", version) + entries(27) + bytes(head)
 
 
-def fbx(view=False, few=False, top=False):
+def fbx(view=False, few=0, top=False):
     """A small FBX file in its text form, as Maya and 3ds Max write it: two boxes, a hidden box with
     another one on it, a lamp that fades, a camera with a target, and a shape in three levels of
     detail. A camera that says how much it sees, movement with few keys, and a skin that hangs on
@@ -1673,8 +1687,8 @@ def fbx(view=False, few=False, top=False):
     change(360, 90, "TransparencyFactor", {"TransparencyFactor": [(0, 0), (24, 0.5)]})
     if view:
         change(370, 211, "FieldOfView", {"FieldOfView": [(0, 40), (24, 20)]})
-    if few:  # straight for two turns; slow at both ends, bent by itself, and held
-        change(380, 100, "Lcl Rotation", {"X": [(0, 0)], "Y": [(0, 0), (24, 720)], "Z": [(0, 0)]})
+    if few:  # a turn of so many degrees; slow at both ends, bent by itself, and held
+        change(380, 100, "Lcl Rotation", {"X": [(0, 0)], "Y": [(0, 0), (24, few)], "Z": [(0, 0)]})
         shape(400, "Few", 40, (120, 20, 0))
         change(410, 400, "Lcl Translation", {
             "X": [(0, 120), (24, 220)], "Y": [(0, 20), (12, 30), (24, 120)],
