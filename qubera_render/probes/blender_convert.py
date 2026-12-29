@@ -22,7 +22,7 @@ packed bake, so it renders the same on every computer. The report tells what was
 added and what looks different. A file that cannot be used gives {"error": "one sentence",
 "code": "unreadable", "no_shapes", "too_big", "no_camera" or "no_animation"}.
 
-This file stands on its own: it imports nothing else from this project.
+It needs one other file of this project: turns.py, beside this one or in the folder above.
 """
 
 import base64
@@ -47,6 +47,10 @@ import zlib
 import bpy
 import numpy as np
 from mathutils import Euler, Matrix, Vector
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path += [HERE, os.path.dirname(HERE)]
+from turns import angles_per_frame, shortest_way  # noqa: E402
 
 KINDS = {
     ".usd": "USD", ".usda": "USD", ".usdc": "USD", ".usdz": "USD", ".fbx": "FBX", ".glb": "glTF",
@@ -727,9 +731,9 @@ def fbx_curve(lists, second, at, held=False):
 
 
 def fbx_fill(root, path, target):
-    """Blender looks at a moving thing only where that has keys, and goes straight from one to the
-    next. A wheel with a key for each full turn then stands still, and nothing starts slowly. So in
-    our copy of the file, curves with few keys get one on every frame."""
+    """Some programs look at a moving thing only where that has keys, and go straight from one to
+    the next. A wheel with a key for each full turn then stands still, and nothing starts slowly. So
+    in our copy of the file, curves with few keys get one on every frame."""
     objects, rate, second = root.get("Objects"), fbx_rate(root) or 30, fbx_second(root)
     curves = {node.values[0]: node for node in objects.all("AnimationCurve")
               if node.values and node.span} if objects else {}
@@ -743,27 +747,31 @@ def fbx_fill(root, path, target):
         values = np.asarray(lists.get("KeyValueFloat", ()), float)
         if len(times) < 2 or len(times) != len(values) or not (np.diff(times) > 0).all():
             continue
-        steps = np.diff(times) * rate
+        turns, way = number in turning, np.diff(values)
         whole = np.ceil(times[1:] * rate - 0.01) - np.floor(times[:-1] * rate + 0.01) > 1
         if not whole.any() or np.ptp(times) * rate > MAX_FRAMES:
             continue  # there is a key on every frame
-        # Two keys with the same value can still have a bend between them.
+        # What the file says from key to key, and what is seen with only those keys. Two with the
+        # same value can still have a bend between them.
         tenths = times[:-1, None] + np.diff(times)[:, None] * np.linspace(0, 1, 11)
         said = fbx_curve(lists, second, tenths.ravel()).reshape(tenths.shape)
-        straight = values[:-1, None] + np.diff(values)[:, None] * np.linspace(0, 1, 11)
-        small, turns = 1e-5 * np.ptp(said), number in turning
-        needs = whole & ((np.abs(said - straight).max(axis=1) > small) | (
+        if turns:
+            way = shortest_way(way)
+        seen = values[:-1, None] + way[:, None] * np.linspace(0, 1, 11)
+        small = 1e-5 * np.ptp(said)
+        needs = whole & ((np.abs(said - seen).max(axis=1) > small) | (
             turns & (np.ptp(said, axis=1) > small)))
         if not needs.any():
             continue
         extra = []
         for n in np.flatnonzero(needs):
-            fine = 1  # less than a quarter turn from key to key, so that the way round is clear
+            each = 1  # key in every frame, or more for a wheel that turns fast
             if turns:
-                fine = min(16, math.ceil(np.abs(np.diff(said[n])).max() * 10 / steps[n] / 90)) or 1
-            first, last = times[n] * rate * fine, times[n + 1] * rate * fine
+                fastest = np.abs(np.diff(said[n])).max() * 10 / ((times[n + 1] - times[n]) * rate)
+                each = min(16, angles_per_frame(fastest))
+            first, last = times[n] * rate * each, times[n + 1] * rate * each
             extra.append(np.arange(math.floor(first + 0.01) + 1, math.ceil(last - 0.01))
-                         / fine / rate)
+                         / each / rate)
         moments = np.unique(np.concatenate([times, *extra]))
         room -= len(moments)
         if room < 0:

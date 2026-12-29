@@ -893,8 +893,8 @@ class ConvertTest(unittest.TestCase):
                          x * math.sin(angle) + y * math.cos(angle), z) for x, y, z in corners], 1e-4)
 
     def test_movement_with_few_keys_in_fbx(self):
-        """Blender only looks at the keys of a thing. A wheel with a key for each full turn stands
-        still then, and what starts slowly goes at one speed. The keys that the converter adds stand
+        """Some programs only look at the keys. A wheel with a key for each full turn stands still
+        then, and what starts slowly goes at one speed. The keys that the converter adds stand
         in another place in the binary form, and there the newest files count in larger numbers."""
         text, frames = fbx(few=720), (0, 3, 6, 11, 12, 18, 24)
         for name, data in (("text", text), ("binary", binary(text)), ("new", binary(text, 7500))):
