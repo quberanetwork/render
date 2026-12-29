@@ -373,8 +373,8 @@ class OtherFilesTest(unittest.TestCase):
         self.assertRegex(out, r"missing: .*wood\.png")
         code, _, err = tool("film", lonely, "--out", os.path.join(folder, "film"), *SMALL)
         self.assertEqual(code, 2)
-        self.assertRegex(err, r"1 file is missing \(.*wood\.png\)\. Put it next to post\.usda, or "
-                         "add --allow-missing")
+        self.assertRegex(err, r"1 file is missing \(.*wood\.png\)\. Put it next to post\.usda, "
+                         "add --textures and its folder, or add --allow-missing")
         pictures, _ = self.film(lonely, os.path.join(folder, "film"), "--frames", "1",
                                 "--allow-missing")
         self.assert_good_picture(pictures[0])
@@ -384,6 +384,25 @@ class OtherFilesTest(unittest.TestCase):
         self.assertRegex(out, r"missing \(image\): .*wood\.png")
         shutil.copy(info["files"][0]["path"], folder)
         self.assertTrue(self.check(lonely)[0]["review"]["ready"])
+
+    def test_a_folder_with_textures(self):
+        folder, stock = (os.path.join(os.path.realpath(self.dir), "order", name)
+                         for name in ("scenes", "stock"))
+        os.makedirs(folder)
+        os.makedirs(stock)
+        scene = shutil.copy(self.path("wood", "post.usda"), folder)
+        code, out, _ = tool("check", scene, "--textures", stock)
+        self.assertEqual(code, 1)
+        self.assertEqual(re.findall("looked in: (.*)", out), [stock, folder])
+        self.assertIn("- 1 file is missing, so put it next to post.usda, or add --textures and "
+                      "its folder", out)
+        shutil.copytree(self.path("wood", "textures"), os.path.join(stock, "house", "wood"))
+        info, _ = self.check(scene, "--textures", stock)
+        self.assertEqual([f["path"] for f in info["files"]],
+                         [os.path.join(stock, "house", "wood", "wood.png")])
+        self.assertTrue(info["review"]["ready"])
+        pictures, _ = self.film(scene, "from-stock", "--frames", "1", "--textures", stock)
+        self.assertTrue(self.shows_green(pictures[0]))
 
     def test_pictures_in_another_folder(self):
         """A project has its scenes in one folder and its pictures in another."""

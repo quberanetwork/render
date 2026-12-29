@@ -1452,6 +1452,21 @@ class ConvertTest(unittest.TestCase):
         for outside, wanted in ((True, 1), (False, 0)):
             self.assertEqual(self.convert(beside, outside=outside)["counts"]["images"], wanted)
 
+    def test_a_folder_with_textures(self):
+        """It is searched before the folder of the file. A path that is right goes before both."""
+        stock = self.write("stock/deep/wood.png", png((120, 80, 40)))
+        for name, own in ("right", "maps/wood.png"), ("moved", "old/wood.png"), ("gone", None):
+            scene = self.write(name + "/box.gltf", gltf("maps/wood.png"))
+            own = own and self.write(name + "/" + own, png((40, 80, 120)))
+            for textures in (None, self.path("stock")):
+                with self.subTest(name=name, textures=textures):
+                    report = self.convert(scene, outside=True, textures=textures)
+                    wanted = own if name == "right" or not textures else stock
+                    self.assertEqual([(os.path.realpath(f["path"]) if f["exists"] else f["path"])
+                                      for f in report["files"]],
+                                     [os.path.realpath(wanted) if wanted else "wood.png"])
+                    self.assertEqual("searched" in report, not wanted)
+
     def test_zip_files(self):
         def make(name, entries, how=zipfile.ZIP_DEFLATED):
             path = self.path(name)

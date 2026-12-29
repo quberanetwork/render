@@ -52,6 +52,8 @@ python3 render film robot.usd --out robot
 | `.abc` | Moving shapes, like cloth and water, and moving cameras |
 | `.obj` `.ply` `.stl` | A model that stands still, with the colors in the file |
 
+Textures can be next to your file, in a folder below it, or in a `textures` folder beside it. For another place, add `--textures` and that folder.
+
 The tool adds what a file still needs: a camera that shows the whole model, and soft studio light.
 
 <h2></h2>

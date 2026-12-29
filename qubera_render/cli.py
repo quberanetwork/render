@@ -134,16 +134,21 @@ def find_problems(info):
         problems["frames"] = "the frame range is empty"
     missing = sum(not f["exists"] for f in info["files"])
     if missing:
-        problems["files"] = "%s missing, so put %s" % (are(missing, "file"), back(info, missing))
+        problems["files"] = "%s missing, so %s" % (are(missing, "file"), back(info, missing))
     if "error" in (info.get("picture") or ()):
         problems["picture"] = "the picture was not made: " + info["picture"]["error"]
     return problems
 
 
-def back(info, count):
-    """Where a missing file goes. A scene from another program finds it by its name, next to it."""
-    where = "next to " + os.path.basename(info["file"]) if info.get("source") else "back"
-    return "%s %s" % ("it" if count == 1 else "them", where)
+def back(info, count, *more):
+    """What to do about missing files. A scene from another program finds them by their names."""
+    them, their = ("it", "its") if count == 1 else ("them", "their")
+    ways = ["put %s back" % them]
+    if info.get("source"):
+        ways = ["put %s next to %s" % (them, os.path.basename(info["file"])),
+                "add --textures and %s folder" % their]
+    *others, last = [*ways, *more]
+    return ", ".join([*others, "or " + last]) if others else last
 
 
 def find_qubera_problems(info, problems):
@@ -227,6 +232,7 @@ def to_blend(path, args, folder):
                                   {"file": os.path.abspath(path), "blend": made,
                                    "camera": args.camera, "animation": args.animation,
                                    "resolution": parse_resolution(size) if size else None,
+                                   "textures": args.textures and os.path.abspath(args.textures),
                                    "outside": True},
                                   os.path.join(tmp, "report.json"), timeout=args.timeout)
         os.replace(made, blend)
@@ -273,11 +279,13 @@ def probe_check(path, args, workdir):
 
 
 def shown_path(path):
-    """A path inside the current folder is shown relative to it."""
+    """A path inside the current folder is shown relative to it, and that folder by its name."""
     try:
         relative = os.path.relpath(os.path.realpath(path), os.path.realpath(os.getcwd()))
     except ValueError:  # another disk on Windows
         return path
+    if relative == os.curdir:
+        return os.path.basename(os.path.realpath(path)) or path
     return path if relative.startswith("..") else relative
 
 
@@ -355,6 +363,7 @@ def print_check(info, qubera=False):
     if len(missing) > MAX_LINES:
         rows.append(("", "and %d more" % (len(missing) - MAX_LINES)))
     if source:
+        rows += [("", "looked in: " + shown_path(place)) for place in source.get("searched", ())]
         rows += labeled("Added", source["added"]) + labeled("Left out", source["lost"])
     if "picture" in info:
         rows.append(("Picture", describe_picture(info["picture"])))
@@ -688,8 +697,9 @@ def ready_for_render(path, args, tmp):
     elif "files" in problems:
         names = [shown_path(f["path"]) for f in info["files"] if not f["exists"]]
         more = " and %d more" % (len(names) - 3) if len(names) > 3 else ""
-        problems["files"] = "%s missing (%s%s). Put %s, or add --allow-missing" % (
-            are(len(names), "file"), ", ".join(names[:3]), more, back(info, len(names)))
+        how = back(info, len(names), "add --allow-missing")
+        problems["files"] = "%s missing (%s%s). %s" % (
+            are(len(names), "file"), ", ".join(names[:3]), more, how[0].upper() + how[1:])
     if problems:
         raise apps.AppError("fix this first: " + "; ".join(problems.values()))
     return info, blend
@@ -959,6 +969,8 @@ def build_parser():
                        "model (default: the active one)")
         p.add_argument("--animation", metavar="NAME", help="another animation in an FBX or glTF "
                        "file, by its name (default: the first one)")
+        p.add_argument("--textures", metavar="FOLDER", help="where the textures of a file from "
+                       "another program are, when they are not next to it")
         blender(p)
         p.add_argument("--json", action="store_true", help="print the result as JSON")
 
@@ -1063,8 +1075,16 @@ def main(argv=None):
             if not os.path.isfile(path):
                 return fail("%s: no such file%s" % (path, suggestion(path) or (
                     ". Drag the file into the terminal to fill in its path")))
-            if getattr(args, "animation", None) and path.lower().endswith(".blend"):
-                return fail("%s: choose the animation in Blender, and save the scene" % path)
+            if path.lower().endswith(".blend"):
+                if getattr(args, "animation", None):
+                    return fail("%s: choose the animation in Blender, and save the scene" % path)
+                if getattr(args, "textures", None):
+                    return fail("%s: in Blender, choose File > External Data > Find Missing Files, "
+                                "and save the scene" % path)
+    textures = getattr(args, "textures", None)
+    if textures and not os.path.isdir(textures):
+        return fail("--textures %s: no such folder. Drag the folder into the terminal to fill in "
+                    "its path" % textures)
     try:
         code = args.func(args)
         sys.stdout.flush()

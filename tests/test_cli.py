@@ -311,7 +311,7 @@ class PipeTest(unittest.TestCase):
 class NameTest(unittest.TestCase):
     def test_paths_that_go_wrong(self):
         with tempfile.TemporaryDirectory(prefix="qubera-render-test-") as tmp:
-            for name in ("robot.jpg", "robot.ma", "robot.xyz"):
+            for name in ("robot.jpg", "robot.ma", "robot.xyz", "shot.fbx", "shot.blend"):
                 open(os.path.join(tmp, name), "w").close()
             for command, message in (
                     (["check", tmp], "is a folder, so choose the scene in it"),
@@ -323,6 +323,10 @@ class NameTest(unittest.TestCase):
                      "Save your scene as USD or FBX, then use that file.\n"),
                     (["check", os.path.join(tmp, "robot.usd")],
                      "no such file. Drag the file into the terminal to fill in its path"),
+                    (["check", os.path.join(tmp, "shot.fbx"), "--textures", "maps"],
+                     "--textures maps: no such folder"),
+                    (["check", os.path.join(tmp, "shot.blend"), "--textures", tmp],
+                     "in Blender, choose File > External Data > Find Missing Files"),
                     (["film", "robot.usd"],
                      "film: error: add --out and a folder, like --out robot"),
                     (["pack", "my", "robot.usd", "--out", tmp], "put quotes around a path")):
@@ -474,7 +478,8 @@ class ReviewTest(unittest.TestCase):
             "the .blend is 3 GB, and Qubera takes up to 2 GB",
             "pack it with Blender 5.2, the one that Qubera uses: add --blender and its path"])
         data["files"][0]["exists"] = False
-        self.assertIn("- 1 file is missing, so put it next to shot.usdz", self.printed(data))
+        self.assertIn("- 1 file is missing, so put it next to shot.usdz, or add --textures and its "
+                      "folder", self.printed(data))
         source.update(program=None, program_version=None)
         self.assertIn("(USD, opened with Blender 5.2.3)", self.printed(data)[0])
 

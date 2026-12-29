@@ -11,6 +11,7 @@ OPTIONS is JSON, or the path of a file with JSON:
   blend   where the .blend goes
   folder  nothing outside this folder is read; the folder of the file when left out
   outside  true: a path in the file may lead to anywhere on this computer. For your own files only
+  textures  one more folder to search, by name, for pictures that are not where the file says
   camera  the name of the camera to film with, or "new" for one that shows the whole model
   animation  the name of the animation to play, when the file has more than one
   resolution  [width, height] of the film, so that a camera that is added shows all of the model
@@ -167,17 +168,20 @@ BESIDE = {"textures", "texture", "tex", "maps", "images", "sourceimages"}
 
 class Folder:
     """The one folder that a file may read from. With OPEN a path in the file may lead to anywhere,
-    and a search by name also looks in a folder with textures beside this one."""
+    and a search by name also looks in a folder with textures beside this one. TEXTURES is another
+    folder to search, before the others."""
 
-    def __init__(self, path, open=False):
+    def __init__(self, path, open=False, textures=None):
         self.root, self.open = os.path.realpath(path), open
+        self.textures = os.path.realpath(textures) if textures else None
         self.names = None
 
     def holds(self, path):
         if self.open:
             return True
         real = os.path.realpath(path)
-        return real == self.root or real.startswith(self.root.rstrip(os.sep) + os.sep)
+        return any(real == place or real.startswith(place.rstrip(os.sep) + os.sep)
+                   for place in (self.root, self.textures) if place)
 
     def find(self, path, base=None):
         """The file that PATH means, or None. A path from another computer leads to the file in
@@ -194,30 +198,46 @@ class Folder:
         if not wanted:
             return None
         stem = os.path.splitext(wanted[-1])[0]
-        found = self._index().get(wanted[-1]) or [
-            other for name, others in self._index().items()
-            if os.path.splitext(name)[0] == stem and _is_picture(name) and _is_picture(path)
-            for other in others]
 
         def same_end(other):
-            parts = [part.lower() for part in os.path.relpath(other, self.root).split(os.sep)]
+            parts = [part.lower() for part in os.path.relpath(other, root).split(os.sep)]
             same = 0
             while same < min(len(parts), len(wanted)) and parts[-1 - same] == wanted[-1 - same]:
                 same += 1
             return -same, len(parts), other
 
-        return min(found, key=same_end) if found else None
+        for root, files in self._index():
+            found = files.get(wanted[-1]) or [
+                other for name, others in files.items()
+                if os.path.splitext(name)[0] == stem and _is_picture(name) and _is_picture(path)
+                for other in others]
+            if found:
+                return min(found, key=same_end)
+        return None
+
+    def places(self):
+        """The folders where a search by name looks: those in the first list go first."""
+        above, places = os.path.dirname(self.root), [self.root]
+        if self.open and os.access(above, os.R_OK):  # often source/ with textures/ beside it
+            beside = (os.path.join(above, name) for name in sorted(os.listdir(above))
+                      if name.lower() in BESIDE)
+            places += [path for path in beside if path != self.root and os.path.isdir(path)]
+        return [[self.textures], places] if self.textures else [places]
 
     def _index(self):
+        """For each of those lists its first folder, and all the files by their names."""
         if self.names is None:
-            self.names, places, above = {}, [self.root], os.path.dirname(self.root)
-            if self.open and os.access(above, os.R_OK):  # often source/ with textures/ beside it
-                places += [os.path.join(above, name) for name in sorted(os.listdir(above))
-                           if name.lower() in BESIDE]
-            for path in (path for place in places for path in walk(place)):
-                if self.holds(path) and os.path.isfile(path):
-                    self.names.setdefault(os.path.basename(path).lower(), []).append(path)
+            self.names = []
+            for places in self.places():
+                files = {}
+                for path in (path for place in places for path in walk(place)):
+                    if self.holds(path) and os.path.isfile(path):
+                        files.setdefault(os.path.basename(path).lower(), []).append(path)
+                self.names.append((places[0], files))
         return self.names
+
+    def every_file(self):
+        return [path for _, files in self._index() for paths in files.values() for path in paths]
 
 
 def _is_picture(path):
@@ -1610,7 +1630,7 @@ class UsdFiles:
         for paths in ([there] if self.folder.holds(there) and os.path.isdir(there) else []), None:
             files = ([os.path.join(folder, name) for folder in paths
                       for name in sorted(os.listdir(folder))] if paths is not None else
-                     [path for some in self.folder._index().values() for path in some])
+                     self.folder.every_file())
             for path in files:
                 if pattern.fullmatch(os.path.basename(path)):
                     mark = "<UDIM>" if "<UDIM>" in asset else "<UVTILE>"
@@ -5442,7 +5462,7 @@ def find_file(options, work):
         os.makedirs(root)
         unzip(path, root)
         path, outside = pick_scene(root), False
-    folder = Folder(root, outside)
+    folder = Folder(root, outside, options.get("textures"))
     if not folder.holds(path):
         raise Refuse("the file is outside its folder")
     kind = kind_of(path)
@@ -5517,6 +5537,8 @@ def convert(options, report, work):
     scene.frame_start, scene.frame_end = film_span(span, report)
     frames = range(scene.frame_start, scene.frame_end + 1)
     pack_pictures(folder, work, report)
+    if folder.open and not all(entry["exists"] for entry in report.files):
+        report.facts["searched"] = [place for places in folder.places() for place in places]
 
     scene["qr_moments"], moments = key_moments(scene, frames)
     if not any(moments):
