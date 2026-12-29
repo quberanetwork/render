@@ -138,12 +138,6 @@ With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends w
 
 <h2></h2>
 
-### On Qubera
-
-[Qubera](https://qubera.network) is a decentralized compute network that renders Blender scenes with Cycles. It uses Blender 5.2, and takes one `.blend` file of up to 2 GB with everything inside. `pack` makes that file from a Blender scene saved with 5.2 or older, and from every other format on this page. Run it with Blender 5.2: if you also have a newer one, add `--blender` and the path of 5.2. `check --qubera` says whether the file is ready to send.
-
-<h2></h2>
-
 ### License
 
 © 2026 Qubera. Licensed under the [GNU General Public License](LICENSE), version 3 or later.
