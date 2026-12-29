@@ -8,13 +8,16 @@ import contextlib
 import difflib
 import glob
 import hashlib
+import itertools
 import json
 import math
 import os
 import re
+import struct
 import sys
 import tempfile
 import time
+import zlib
 
 from . import __version__, apps
 from .engines import (BLENDER_IDS, ENGINES, QUBERA_BLENDER, QUBERA_FRAMES, QUBERA_GB,
@@ -32,6 +35,8 @@ MAX_LINES = 10  # of a list of files that are missing
 # What Blender cannot pack into a .blend file, or does not read back from there.
 STAYS_OUTSIDE = ("image sequence", "movie", "movie clip", "volume", "cache", "other file")
 FRAME_FILE = re.compile(r"frame_-?\d+\.(png|exr)$")
+PICTURE_SIDE = 640  # pixels of the long side of each frame in the picture that check makes
+PICTURE_MARK = b"Software\0qubera-render"  # in that PNG, so that check only writes over its own
 PROGRAM = "qubera-render"
 SCENE = "a Blender scene, or a USD, FBX, glTF, Alembic, OBJ, PLY or STL file"
 
@@ -130,6 +135,8 @@ def find_problems(info):
     missing = sum(not f["exists"] for f in info["files"])
     if missing:
         problems["files"] = "%s missing, so put %s" % (are(missing, "file"), back(info, missing))
+    if "error" in (info.get("picture") or ()):
+        problems["picture"] = "the picture was not made: " + info["picture"]["error"]
     return problems
 
 
@@ -233,12 +240,17 @@ def to_blend(path, args, folder):
     return blend, report
 
 
-@contextlib.contextmanager
 def opening(path, args):
     """A line in the terminal for as long as Blender needs to open a large scene."""
+    return busy("Opening %s" % os.path.basename(path), args)
+
+
+@contextlib.contextmanager
+def busy(text, args):
+    """A line in the terminal that goes away when the work is done."""
     shown = sys.stdout.isatty() and not args.json
     if shown:
-        print("Opening %s" % os.path.basename(path), end="\r", flush=True)
+        print(text, end="\r", flush=True)
     try:
         yield
     finally:
@@ -344,6 +356,8 @@ def print_check(info, qubera=False):
         rows.append(("", "and %d more" % (len(missing) - MAX_LINES)))
     if source:
         rows += labeled("Added", source["added"]) + labeled("Left out", source["lost"])
+    if "picture" in info:
+        rows.append(("Picture", describe_picture(info["picture"])))
     width = max(len(k) for k, _ in rows)
     for key, value in rows:
         print("  %-*s  %s" % (width, key, value))
@@ -371,12 +385,82 @@ def fail(error):
     return 2
 
 
+def describe_picture(picture):
+    if not picture or "error" in picture:
+        return "none, fix what is below first"
+    *others, last = map(str, picture["frames"])
+    return "%s, with %s" % (shown_path(picture["file"]), (
+        "frames %s and %s" % (", ".join(others), last) if others else "frame " + last))
+
+
+def make_picture(path, args, info, blend, tmp, made):
+    """Save the first, the middle and the last frame side by side: small, so that it takes seconds.
+    None when the scene cannot be rendered yet."""
+    if set(find_problems(info)) - {"files"}:  # the picture shows where a texture is missing
+        return None
+    scene = active_scene(info)
+    small = min(1, PICTURE_SIDE / max(scene["resolution"]))
+    options = {
+        "scene": scene["name"],
+        "camera": None if info.get("source") else args.camera,
+        "frames": spread(range(scene["frame_start"], scene["frame_end"] + 1,
+                               max(1, scene["frame_step"])), 3),
+        "resolution": [max(4, round(side * small)) for side in scene["resolution"]],
+        "samples": min(32, scene["cycles"]["samples"]),
+        "denoise": True,
+        "out_dir": os.path.join(tmp, "frames"),
+        "picture": os.path.join(tmp, "picture.png"),
+    }
+    try:
+        done = apps.run_blender(apps.find_blender(args.blender), blend, "blender_render.py",
+                                options, os.path.join(tmp, "picture.json"), timeout=args.timeout)
+        if done.get("error"):
+            return {"error": done["error"]}
+        with open(options["picture"], "rb") as f:
+            png = f.read()
+        mark = b"tEXt" + PICTURE_MARK
+        start = 33  # behind the size of the picture, which comes first in a PNG
+        name = picture_name(path, os.getcwd(), made)
+        with open(name, "wb") as f:
+            f.write(png[:start] + struct.pack(">I", len(PICTURE_MARK)) + mark
+                    + struct.pack(">I", zlib.crc32(mark)) + png[start:])
+    except (apps.AppError, OSError) as error:
+        return {"error": str(error)}
+    return {"file": name, "frames": options["frames"]}
+
+
+def picture_name(path, folder, made):
+    """A name in FOLDER that is free, or that has an earlier picture of check. MADE has those of
+    this run, because two scenes can have the same name."""
+    stem = os.path.join(folder, os.path.splitext(os.path.basename(path))[0] + "-picture")
+    for number in itertools.count(1):
+        name = "%s%s.png" % (stem, "-%d" % number if number > 1 else "")
+        if name.lower() not in made and (not os.path.lexists(name) or is_our_picture(name)):
+            made.add(name.lower())
+            return name
+
+
+def is_our_picture(name):
+    try:
+        with open(name, "rb") as f:
+            return PICTURE_MARK in f.read(200)
+    except OSError:
+        return False
+
+
 def cmd_check(args):
-    status = 0
+    status, made = 0, set()
+    if args.picture:
+        output_folder(os.getcwd())
     for path in args.scenes:
         try:
-            with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp, opening(path, args):
-                info, _ = probe_check(path, args, tmp)
+            with tempfile.TemporaryDirectory(prefix="qubera-render-") as tmp:
+                with opening(path, args):
+                    info, blend = probe_check(path, args, tmp)
+                if args.picture:
+                    with busy("Making a picture of %s" % os.path.basename(path), args):
+                        info["picture"] = make_picture(path, args, info, blend, tmp, made)
+                    review(info)
         except apps.AppError as error:  # go on with the next scene
             status = fail("%s: %s" % (path, error))
             continue
@@ -905,6 +989,8 @@ def build_parser():
 
     p = sub.add_parser("check", help="read a scene, and say whether it is ready to render")
     p.add_argument("scenes", nargs="+", metavar="SCENE", help=SCENE)
+    p.add_argument("--picture", action="store_true", help="save a small picture of the first, the "
+                   "middle and the last frame, in the current folder")
     p.add_argument("--qubera", action="store_true", help="say what to do for a render on Qubera")
     common(p)
     p.set_defaults(func=cmd_check)

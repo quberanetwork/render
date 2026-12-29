@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from qubera_render import apps, cli
 from qubera_render.engines import QUBERA_BLENDER, engine_for
@@ -232,6 +233,46 @@ class OutputFolderTest(unittest.TestCase):
                                     (os.path.join(tmp, "frames"), "cannot make the folder")):
                 with self.subTest(folder=folder), self.assertRaisesRegex(apps.AppError, message):
                     cli.output_folder(folder)
+
+
+class PictureTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="qubera-render-test-")
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def name(self, path="scenes/shot.blend", made=()):
+        return os.path.basename(cli.picture_name(path, self.dir, set(made)))
+
+    def test_only_a_picture_of_our_own_is_written_over(self):
+        self.assertEqual(self.name(), "shot-picture.png")
+        for name, holds in (("shot-picture.png", b"a picture of someone else"),
+                            ("shot-picture-2.png", b"\x89PNG" + cli.PICTURE_MARK)):
+            with open(os.path.join(self.dir, name), "wb") as f:
+                f.write(holds)
+            self.assertEqual(self.name(), "shot-picture-2.png")
+
+    def test_two_scenes_with_one_name(self):
+        made = set()
+        names = [os.path.basename(cli.picture_name(path, self.dir, made))
+                 for path in ("day/shot.blend", "night/Shot.usda")]
+        self.assertEqual(names, ["shot-picture.png", "Shot-picture-2.png"])
+
+    def test_small_and_quick(self):
+        args = cli.build_parser().parse_args(["check", "shot.blend", "--picture"])
+        for size, small in (([1920, 1080], [640, 360]), ([1080, 1920], [360, 640]),
+                            ([320, 180], [320, 180])):
+            shot = info(resolution=size, cycles={"samples": 256})
+            with self.subTest(size=size), mock.patch.object(apps, "find_blender"), \
+                    mock.patch.object(apps, "run_blender",
+                                      side_effect=apps.AppError("it stopped")) as run:
+                shot["picture"] = cli.make_picture("shot.blend", args, shot, "", self.dir, set())
+                options = run.call_args[0][3]
+                self.assertEqual((options["resolution"], options["samples"], options["frames"]),
+                                 (small, 32, [1, 25, 48]))
+                verdict = cli.review(shot)["review"]
+                self.assertEqual((verdict["ready"], verdict["problems"]),
+                                 (False, ["the picture was not made: it stopped"]))
 
 
 class FrameTest(unittest.TestCase):

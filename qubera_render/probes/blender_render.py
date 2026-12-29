@@ -4,8 +4,9 @@
 """Inside Blender: render frames of a Cycles scene and write a manifest after every frame.
 
 Options (JSON): file, scene, camera (its name), frames (list), resolution ([w, h] or null),
-percentage, samples, device ("cpu", "gpu" or "auto"), threads (0 = all), format ("PNG" or
-"OPEN_EXR"), out_dir, finished (frames of an earlier run, as in its manifest), and for the manifest:
+percentage, samples, denoise (also when the scene does not), device ("cpu", "gpu" or "auto"),
+threads (0 = all), format ("PNG" or "OPEN_EXR"), out_dir, picture (a PNG to make of the frames, side
+by side), finished (frames of an earlier run, as in its manifest), and for the manifest:
 fingerprint, tool, scene_file, other_frames (from the same render, that this film leaves out) and
 source (what is known about a scene from another program).
 """
@@ -91,6 +92,24 @@ def sha256(path):
     return h.hexdigest()
 
 
+def side_by_side(paths, target, gap=8):
+    """Save the frames in one PNG, from left to right with a white line between them."""
+    import numpy as np  # here, because a film does not need it
+
+    row = []
+    for path in paths:
+        image = bpy.data.images.load(path)
+        wide, high = image.size
+        pixels = np.empty(wide * high * 4, np.float32)
+        image.pixels.foreach_get(pixels)
+        row += [pixels.reshape(high, wide, 4), np.ones((high, gap, 4), np.float32)]
+    pixels = np.concatenate(row[:-1], axis=1)
+    picture = bpy.data.images.new("picture", pixels.shape[1], pixels.shape[0], alpha=True)
+    picture.pixels.foreach_set(pixels.ravel())
+    picture.filepath_raw, picture.file_format = target, "PNG"
+    picture.save()
+
+
 def main():
     out, o = _blender.args()
 
@@ -122,6 +141,8 @@ def main():
         render.resolution_percentage = int(o["percentage"])
     if o.get("samples"):
         scene.cycles.samples = int(o["samples"])
+    if o.get("denoise"):
+        scene.cycles.use_denoising = True
     threads = int(o.get("threads") or 0)
     render.threads_mode = "FIXED" if threads else "AUTO"
     if threads:
@@ -196,6 +217,9 @@ def main():
         manifest["total_seconds"] = round(sum(f["seconds"] for f in manifest["frames"]), 3)
         _blender.write(out, manifest)
         print("QR-FRAME %d %.3f" % (frame, seconds), flush=True)
+    if o.get("picture"):
+        side_by_side([os.path.join(out_dir, frame["file"]) for frame in manifest["frames"]],
+                     o["picture"])
 
 
 main()

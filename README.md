@@ -58,12 +58,12 @@ The tool adds what a file still needs: a camera that shows the whole model, and 
 
 ### Check a scene
 
-`check` shows what is in a scene, what the tool adds, and whether it is ready to render:
+`check` shows what is in a scene, what the tool adds, and whether it is ready to render. With `--picture` it also saves the first, the middle and the last frame as one small picture:
 
 ```text
 $ python3 render example teapot.glb
 Saved teapot.glb, a gold teapot that turns around in 24 frames
-$ python3 render check teapot.glb
+$ python3 render check teapot.glb --picture
 teapot.glb
   Scene       teapot.glb (glTF from Blender 5.2, opened with Blender 5.2.3 LTS)
   Contents    2 shapes, 2 materials, 1 texture, 1 camera
@@ -75,6 +75,7 @@ teapot.glb
   Camera      Camera (--camera new shows the whole model)
   Files       everything is inside
   Added       soft light from a studio
+  Picture     teapot-picture.png, with frames 1, 13 and 24
 
   Ready to render.
 ```

@@ -93,7 +93,8 @@ class ReadmeTest(unittest.TestCase):
                     printed = in_terminal([sys.executable] + command[1:], folder)
                     self.assertEqual(comparable(printed), comparable(expected))
             made = sorted(set(os.listdir(folder)) - before)
-        self.assertEqual(made, ["from-gltf", "teapot", "teapot.blend", "teapot.glb", "textures"])
+        self.assertEqual(made, ["from-gltf", "teapot", "teapot-picture.png", "teapot.blend",
+                                "teapot.glb", "textures"])
         with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as f:
             ignored = [line.strip().strip("/") for line in f]
         for name in made + ["robot"]:

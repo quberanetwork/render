@@ -126,10 +126,10 @@ except apps.AppError:
     BLENDER = None
 
 
-def tool(*args):
+def tool(*args, cwd=None):
     env = dict(os.environ, BLENDER=BLENDER, PYTHONPATH=ROOT, PYTHONIOENCODING="utf-8")
     proc = subprocess.run([sys.executable, "-m", "qubera_render"] + list(args),
-                          capture_output=True, encoding="utf-8", env=env, timeout=600)
+                          capture_output=True, encoding="utf-8", env=env, timeout=600, cwd=cwd)
     return proc.returncode, proc.stdout, proc.stderr
 
 
