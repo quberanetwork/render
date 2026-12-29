@@ -60,7 +60,7 @@ PICTURES = {
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".hdr", ".tga", ".bmp", ".webp", ".psd",
     ".dds", ".jp2", ".tx", ".gif", ".sgi", ".rgb", ".cin", ".dpx",
 }
-VERSION = 10
+VERSION = 11
 MAX_BYTES = 4 * 2 ** 30  # of a scene with everything beside it
 MAX_FILES = 20000
 MAX_FRAMES = 100000
@@ -4756,6 +4756,35 @@ def size_of(points):
     return float(np.linalg.norm(np.ptp(points, axis=0))) if len(points) else 0.0
 
 
+def key_moments(scene, frames):
+    """The frames to look at, and the points of the scene at each: a few, spread over the film, and
+    those where something reaches farthest. A hand that goes up fast is at its highest between two
+    of the few. How many frames that takes is counted and not timed, so that a file gives the same
+    camera on every computer."""
+    few = some_frames(frames)
+    seen = dict(zip(few, points_of(scene, few)))
+    heavy = max(sum(map(len, found.values())) for found in seen.values()) or 1
+    corners = sum(len(thing.data.vertices) for thing in scene.objects if thing.type == "MESH")
+    most = min(240, 2_000_000 // heavy, 20_000_000 // max(1, corners))
+    between = [frame for frame in some_frames(frames, max(24, most)) if frame not in seen]
+    if not between:
+        return few, list(seen.values())
+    seen.update(zip(between, points_of(scene, between)))
+    about, far = subject([seen[frame] for frame in few]), {}
+    for frame in sorted(seen):
+        points = [points for name, points in seen[frame].items() if name in about]
+        if not points:
+            continue
+        points = np.concatenate(points)
+        middle = (points.min(0) + points.max(0)) / 2
+        for start in (0, 1):  # in the scene, and from the middle of the model at that moment
+            for way, reach in enumerate(((points - middle * start) @ AROUND.T).max(0)):
+                if reach > far.get((start, way), (-math.inf, 0))[0]:
+                    far[start, way] = float(reach), frame
+    chosen = sorted({*few, *(frame for _, frame in far.values())})
+    return chosen, [seen[frame] for frame in chosen]
+
+
 def surrounds(outer, inner):
     """Whether a big thing is only a floor or a sky for the rest."""
     low, high = outer.min(0), outer.max(0)
@@ -4843,6 +4872,8 @@ def add_camera(scene, moments, frames, size=None):
     each = [together(moments[0], about, None)]
     each += [together(found, about, each[0]) for found in moments[1:]]
     middles = np.array([(points.min(0) + points.max(0)) / 2 for points in each])
+    few = some_frames(range(frames[0], frames[-1] + 1))
+    even = [n for n, frame in enumerate(frames) if frame in few]
     whole = np.concatenate(each)
     own = max(size_of(points) for points in each) or 1.0
     travels = len(frames) > 1 and size_of(whole) > 2.2 * own
@@ -4853,7 +4884,15 @@ def add_camera(scene, moments, frames, size=None):
     toward = Vector((math.cos(side) * math.cos(up), math.sin(side) * math.cos(up), math.sin(up)))
     camera.rotation_mode = "QUATERNION"
     camera.rotation_quaternion = look_at(toward, (0, 0, 0))
-    points = np.concatenate([p - m for p, m in zip(each, middles)]) if travels else whole
+    if travels:
+        smooth = middles[even]
+        for _ in range(3):  # follow the way, and not every step
+            padded = np.concatenate([smooth[:1], smooth, smooth[-1:]])
+            smooth = (padded[:-2] + padded[1:-1] * 2 + padded[2:]) / 4
+        smooth[:, 2] = middles[:, 2].mean() if np.ptp(middles[:, 2]) < own else smooth[:, 2]
+        path = [frames[n] for n in even]
+        way = np.stack([np.interp(frames, path, smooth[:, n]) for n in range(3)], axis=1)
+    points = np.concatenate([p - m for p, m in zip(each, way)]) if travels else whole
     middle = (points.min(0) + points.max(0)) / 2
     points = (points - middle) * 1.12 + middle  # air around it
     scene.camera = camera
@@ -4864,12 +4903,7 @@ def add_camera(scene, moments, frames, size=None):
     if own <= 1e-9 or not np.isfinite(place).all():
         place = middle + np.array(toward) * 3
     if travels:
-        smooth = middles
-        for _ in range(3):  # follow the way, and not every step
-            padded = np.concatenate([smooth[:1], smooth, smooth[-1:]])
-            smooth = (padded[:-2] + padded[1:-1] * 2 + padded[2:]) / 4
-        smooth[:, 2] = middles[:, 2].mean() if np.ptp(middles[:, 2]) < own else smooth[:, 2]
-        animate(camera, "location", frames, smooth + place)
+        animate(camera, "location", path, smooth + place)
     else:
         camera.location = place
     far = np.linalg.norm(place - middle)
@@ -5484,8 +5518,7 @@ def convert(options, report, work):
     frames = range(scene.frame_start, scene.frame_end + 1)
     pack_pictures(folder, work, report)
 
-    scene["qr_moments"] = some_frames(frames)
-    moments = points_of(scene, scene["qr_moments"])
+    scene["qr_moments"], moments = key_moments(scene, frames)
     if not any(moments):
         raise Refuse("every shape in this file is hidden, so show one and export again",
                      "no_shapes")

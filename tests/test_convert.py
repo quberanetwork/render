@@ -1349,6 +1349,18 @@ class ConvertTest(unittest.TestCase):
             far.append(found["states"][0]["far"])
         self.assertLess(abs(far[1] / far[0] - 1), 0.02, far)
 
+    def test_a_hand_that_is_up_for_a_moment(self):
+        """The camera looks at a few frames. What reaches farther between two of them counts too,
+        so that it gets the same room as something that stays up."""
+        far = []
+        for name, moments in ("wave", "87: 0, 88: 0, 90: 4, 92: 0"), ("up", "1: 4"):
+            moments = re.sub(r": (\d)", r": (0, 0, \1)", moments)
+            _, found = self.scene(name + ".usda", usd(box() + box("Hand", """
+        double3 xformOp:translate.timeSamples = { %s }
+        uniform token[] xformOpOrder = ["xformOp:translate"]""" % moments), end=100), (90,))
+            far.append(found["states"][0]["far"])
+        self.assertAlmostEqual(*far, delta=far[1] * 0.03)
+
     def test_the_camera_that_the_file_marks(self):
         cameras = "".join("""
     def Camera "%s"
