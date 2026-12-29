@@ -140,4 +140,4 @@ With `--json`, `check`, `estimate`, `film` and `pack` print JSON. `check` ends w
 
 ### License
 
-© 2026 Qubera. Licensed under the [GNU General Public License](LICENSE), version 3 or later.
+© 2026 Qubera. Licensed under the [GNU Affero General Public License](LICENSE), version 3 or later.

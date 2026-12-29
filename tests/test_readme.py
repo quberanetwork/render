@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Qubera
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Runs the commands of the README in a folder of their own, and compares what they print with it.
 

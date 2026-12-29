@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Qubera
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Inside Blender: turn a 3D file from another program into one .blend that is ready to render.
 

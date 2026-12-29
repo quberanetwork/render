@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Qubera
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Inside Blender: pack the files a scene uses into a copy of the .blend file.
 

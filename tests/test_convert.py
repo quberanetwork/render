@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Qubera
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """The converter by itself: movement that is easy to lose, materials of other render programs, and
 files that are broken or that want to read something else.

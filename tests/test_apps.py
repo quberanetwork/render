@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Qubera
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 """Running an app: what happens when it hangs, stops early or is not there. Needs no Blender:
 small shell commands play the app."""
